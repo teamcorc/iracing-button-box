@@ -5,7 +5,7 @@ Prototype USB HID button box for iRacing built on a **Siyeenove Leonardo R3 (ATm
 ## Hardware Overview
 
 - **Controller:** Arduino Leonardo R3 compatible (ATmega32U4, native USB HID)
-- **Display:** 0.96" I2C OLED (SSD1306, 128x64, address `0x3C`, onboard `662K` 3.3V regulator powered on the 5V rail) on `D2` (`SDA`) / `D3` (`SCL`) at 400 kHz I2C
+- **Display:** 0.96" I2C OLED (SSD1306, 128x64, address `0x3C`, onboard `662K` 3.3V regulator powered on the 5V rail) on `D2` (`SDA`) / `D3` (`SCL`) at 200 kHz I2C
 - **Push Buttons:** 2x 7mm momentary (`D4`, `D5`) + 1x 12mm momentary (`D6`, **deferred** on Rev 2 build) using internal `INPUT_PULLUP` (no external 10kΩ pull-ups required)
 - **Rotary Encoders:** 2x KY-040 encoders (`D7`/`D8`/`D9` and `D10`/`D11`/`D12`) with quadrature detent decoding and `INPUT_PULLUP` on `SW`
 - **Status LEDs:** 5mm **Red LED** on `A0` and 5mm **Blue LED** on `A1` with **220Ω** series resistors to `GND` (or **330Ω** for extra-bright red/yellow/orange LEDs)
@@ -19,8 +19,8 @@ See [docs/pinout.md](docs/pinout.md) for the complete pin map, resistor notes, R
   - **Encoder #2 (`D10`/`D11`):** Adjusts `fanSpeedPct` in **5% steps**, clamped `0..100` (boots at `OFF` / `0%`).
   - **Encoder #2 `SW` (`D12`):** Toggles between `OFF` (`0%`) and the last non-zero speed (defaults to `50%` if toggled on from `0%`).
   - **HID Compatibility:** Keeps all 9 USB HID buttons active (including Encoder #2 `SW` = Win #5, `CW` = Win #8, `CCW` = Win #9) unless `#define FAN_ENC_SUPPRESS_HID 1` is set at compile time (default `0`).
-  - **Host Sync (SimHub):** Once a valid `FAN:OFF` or `FAN:0..100` command arrives over USB serial, the firmware enters host-synced mode (`SER: SYNCED` on OLED) so the OLED and Blue LED (`A1`) track SimHub exclusively without local `±5%` counter drift; disconnecting serial automatically restores standalone local Encoder #2 control (`SER: STANDBY`).
-  - **Flicker-Free Partial Redraw:** Runs I2C at `400 kHz` (with `Wire.setWireTimeout(3000, true)` and `0x3C` presence probe), redraws only the `FAN SPEED` value (`OFF` or `<N>%`, space-padded without `clear()`) or serial status line when changed, and caps redraw cadence to `<= ~16.7 Hz` (`60 ms`) so KY-040 quadrature polling never drops edges.
+  - **Host Sync (SimHub):** Once a valid `FAN:OFF` or `FAN:0..100` command arrives over USB serial, the firmware enters host-synced mode (showing a compact `SYNC` badge at the top-right of the `STATIC WIND` header) so the OLED and Blue LED (`A1`) track SimHub exclusively without local `±5%` counter drift; disconnecting serial (`Serial.dtr()` low) automatically clears `SYNC` and restores standalone local Encoder #2 control.
+  - **Clean Large OLED Layout & Fan Animation:** Runs I2C at `200 kHz` with an active `6 ms` hardware TWI timeout (`Wire.setWireTimeout(6000, true)`), `0x3C` presence probe, and automatic 9-clock I2C bus recovery so transient breadboard I2C glitches can never lock up the Leonardo. Below the `STATIC WIND` header, displays a large bold 2X `X11fixed7x14B` readout (`OFF` or `<N>%`) alongside a `PROGMEM` 28×28 rotating fan blade icon (static idle icon at `OFF` / `0%`, spinning clockwise with speed-scaled cadence from `500 ms` at `1%` down to `60 ms` at `100%`). Uses sliced partial redraws (one changed character or one 28-byte icon page per `loop()` without `clear()`) capped to `<= ~16.7 Hz` (`60 ms`) so KY-040 quadrature polling never drops edges.
 - **Status LED Behavior:**
   - Startup performs a **250 ms** sanity blink on `A0` (Red) and `A1` (Blue), then both LEDs start **OFF**.
   - **LED 1 / Red (`A0`):** Toggled ON/OFF on each debounced press edge of **Encoder #1 `SW` (`D9`)** (while still sending momentary USB HID Button 4).
@@ -92,4 +92,4 @@ To keep the OLED and Blue LED (`A1`) locked to SimHub's live **Static wind** out
    if (v > 100) v = 100;
    return 'FAN:' + v + '\n';
    ```
-4. Enable the device — the OLED row 6 displays `SER: SYNCED` and tracks SimHub's exact wind output and mute state (temporarily disable the device in SimHub before re-flashing the Leonardo over USB).
+4. Enable the device — the top-right `SYNC` badge appears alongside `STATIC WIND`, and the OLED readout, spinning fan icon, and Blue LED (`A1`) now track SimHub's exact wind output and mute state (temporarily disable the device in SimHub before re-flashing the Leonardo over USB).

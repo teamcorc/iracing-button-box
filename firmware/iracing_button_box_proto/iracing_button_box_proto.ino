@@ -4,7 +4,7 @@
  * Carrier: ElectroCookie Solderable Breadboard
  *
  * Pin Map:
- *   D2  -> OLED SDA (0.96" SSD1306, 128x64, I2C 0x3C, 400 kHz)
+ *   D2  -> OLED SDA (0.96" SSD1306, 128x64, I2C 0x3C, 200 kHz)
  *   D3  -> OLED SCL (module has onboard 662K 3.3V regulator, powered from 5V rail)
  *   D4  -> 7mm Momentary Button #1 (INPUT_PULLUP; HID #1)
  *   D5  -> 7mm Momentary Button #2 (INPUT_PULLUP; HID #2)
@@ -48,6 +48,7 @@
 #include <SSD1306Ascii.h>
 #include <SSD1306AsciiWire.h>
 #include <Joystick.h>
+#include <avr/pgmspace.h>
 #include <string.h>
 
 // -----------------------------------------------------------------------------
@@ -83,8 +84,30 @@ constexpr uint8_t PIN_LED_BLUE  = A1;
 // OLED & Fan Configuration
 // -----------------------------------------------------------------------------
 constexpr uint8_t  OLED_I2C_ADDR       = 0x3C;
-constexpr uint32_t OLED_I2C_CLOCK_HZ   = 400000UL;
+constexpr uint32_t OLED_I2C_CLOCK_HZ   = 200000UL;   // 200 kHz: strong breadboard margin
+constexpr uint32_t OLED_I2C_TIMEOUT_US = 6000UL;     // 6 ms TWI timeout prevents lockups
 constexpr unsigned long OLED_MIN_REFRESH_MS = 60UL;  // <= ~16.7 Hz max refresh
+
+// Subtle 1X "SYNC" tag on the top-right of row 0 (cols 102..125, flush with row 1 bar).
+constexpr uint8_t OLED_SYNC_TAG_COL       = 102;
+constexpr uint8_t OLED_SYNC_TAG_ROW       = 0;
+
+// Large 2X X11fixed7x14B readout ("OFF ", "5%  ", "50% ", "100%") occupies
+// cols 6..61 (4 chars * 14 px) on rows 3..6 (ink y = 28..47, center y = 37.5).
+constexpr uint8_t OLED_VALUE_COL          = 6;
+constexpr uint8_t OLED_VALUE_ROW          = 3;
+constexpr uint8_t OLED_VALUE_CHAR_W       = 14;  // (6 px glyph + 1 px spacing) * 2X
+constexpr uint8_t OLED_VALUE_CHARS        = 4;
+
+// 28x28 spinning fan blade icon placed to the right of the 2X readout on rows 3..6
+// (cols 92..119, y = 24..51, exact center y = 37.5; 8 px outer margins, 30 px gap).
+constexpr uint8_t OLED_FAN_ICON_COL       = 92;
+constexpr uint8_t OLED_FAN_ICON_ROW       = 3;
+constexpr uint8_t OLED_FAN_ICON_WIDTH     = 28;
+constexpr uint8_t OLED_FAN_ICON_PAGES     = 4;
+constexpr uint8_t OLED_FAN_ICON_FRAMES    = 4;
+constexpr unsigned long FAN_ANIM_MIN_INTERVAL_MS = OLED_MIN_REFRESH_MS;  // 60 ms at 100%
+constexpr unsigned long FAN_ANIM_MAX_INTERVAL_MS = 500UL;                // 500 ms at 1%
 
 constexpr uint8_t FAN_MIN_PCT          = 0;
 constexpr uint8_t FAN_MAX_PCT          = 100;
@@ -143,10 +166,19 @@ bool redLedLatched        = false;
 bool blueLedOn            = false;              // Mirrors fanSpeedPct > 0
 
 bool oledValueDirty       = false;
-bool oledStatusDirty      = false;
-uint8_t lastOledSerState  = 0;                  // 0=standby, 1=connected, 2=simhub synced
+bool oledFanIconDirty     = false;
+bool oledSyncTagDirty     = false;
+bool oledValueRanLast     = false;              // Alternates value/icon during fast ramps
+bool lastOledSyncTag      = false;
+uint8_t fanAnimFrame      = 0;                  // 0..OLED_FAN_ICON_FRAMES-1
+uint8_t oledFanDrawFrame  = 0;                  // Latched frame for incremental 4-page draw
+uint8_t oledFanDrawPage   = OLED_FAN_ICON_PAGES;
+char oledValueLast[OLED_VALUE_CHARS]   = {0, 0, 0, 0};
+char oledValueTarget[OLED_VALUE_CHARS] = {0, 0, 0, 0};
+uint8_t oledValueCharIdx  = OLED_VALUE_CHARS;
 bool serialFanSynced      = false;              // True once valid FAN:* received while connected
 unsigned long lastOledRefreshMs = 0UL;
+unsigned long lastFanAnimMs     = 0UL;
 
 constexpr uint8_t SERIAL_CMD_BUF_SIZE = 24;
 char serialCmdBuf[SERIAL_CMD_BUF_SIZE];
@@ -158,10 +190,11 @@ bool serialCmdOverflow    = false;
 // -----------------------------------------------------------------------------
 // IMPORTANT: On ATmega32U4 (AVR core CDC.cpp), Serial_::operator bool()
 // executes a hardcoded delay(10). Polling it in loop() caps loop() to 100 Hz,
-// adding button lag and dropping KY-040 quadrature edges. Checking DTR/RTS
-// reads the same USB lineState directly with zero delay.
+// adding button lag and dropping KY-040 quadrature edges. Checking Serial.dtr()
+// reads USB lineState bit 0 directly with zero delay and avoids Windows
+// usbser.sys leaving RTS latched HIGH after a host closes the COM port.
 inline bool isSerialConnected() {
-  return Serial.dtr() || Serial.rts();
+  return Serial.dtr();
 }
 
 // Guard USB CDC TX writes so a write-only host (e.g. SimHub Custom Serial
@@ -423,8 +456,21 @@ bool setFanSpeed(uint8_t newPct) {
     lastNonZeroFanPct = newPct;
   }
   if (newPct != fanSpeedPct) {
+    bool wasOff = (fanSpeedPct == 0);
     fanSpeedPct = newPct;
     oledValueDirty = true;
+    if (fanSpeedPct == 0) {
+      if (fanAnimFrame != 0) {
+        fanAnimFrame = 0;
+        oledFanIconDirty = true;
+      } else {
+        oledFanIconDirty = false;
+      }
+    } else if (wasOff) {
+      // Advance on the next OLED slot so starting from OFF feels immediate even at low %.
+      fanAnimFrame = static_cast<uint8_t>((fanAnimFrame + 1U) % OLED_FAN_ICON_FRAMES);
+      oledFanIconDirty = true;
+    }
     syncFanLed();
     return true;
   }
@@ -557,66 +603,179 @@ void pollSerialCommands() {
 }
 
 // -----------------------------------------------------------------------------
-// OLED Helpers (Partial Space-Padded Redraw, Rate-Limited, 400 kHz I2C)
+// OLED Helpers (Sliced Partial Redraw, Rate-Limited, 200 kHz I2C + Timeout Recovery)
 // -----------------------------------------------------------------------------
-void renderOledFanValue() {
-  // 2X Adafruit5x7 is 12 px/char. Always write 4 chars ("OFF ", "5%  ",
-  // "50% ", "100%") to wipe prior characters in place without oled.clear().
-  char buf[5];
-  if (fanSpeedPct == 0) {
-    buf[0] = 'O';
-    buf[1] = 'F';
-    buf[2] = 'F';
-    buf[3] = ' ';
-  } else if (fanSpeedPct < 10) {
-    buf[0] = static_cast<char>('0' + fanSpeedPct);
-    buf[1] = '%';
-    buf[2] = ' ';
-    buf[3] = ' ';
-  } else if (fanSpeedPct < 100) {
-    buf[0] = static_cast<char>('0' + (fanSpeedPct / 10));
-    buf[1] = static_cast<char>('0' + (fanSpeedPct % 10));
-    buf[2] = '%';
-    buf[3] = ' ';
+// 28x28 4-blade curved impeller frames in SSD1306 vertical-page format (PROGMEM: 448 B Flash, 0 B SRAM).
+// Each frame rotates 22.5 deg CW (90 deg 4-blade symmetry -> smooth continuous clockwise spin).
+static const uint8_t kFanIconFrames[OLED_FAN_ICON_FRAMES][OLED_FAN_ICON_PAGES][OLED_FAN_ICON_WIDTH] PROGMEM = {
+  { // Frame 0 (0.0 deg CW — also used as static idle icon when OFF)
+    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0E, 0x3F, 0xFF,
+      0xFE, 0xFE, 0xF8, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
+    { 0xC0, 0xF0, 0xF0, 0xF8, 0xFC, 0xFC, 0x7C, 0x7C, 0x7C, 0x3C, 0x7C, 0xF8, 0xF8, 0x9D,
+      0x9F, 0xFF, 0xFF, 0xE7, 0xC0, 0xE0, 0xE0, 0xE0, 0xF0, 0xF0, 0xF8, 0xF8, 0xF8, 0x30 },
+    { 0x00, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFE, 0xFF, 0xFF, 0xFF,
+      0xFB, 0xC1, 0x01, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x01, 0x00, 0x00, 0x00 },
+    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x07, 0x07,
+      0x0F, 0x0F, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
+  },
+  { // Frame 1 (22.5 deg CW)
+    { 0x00, 0x00, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x80, 0xFE, 0xFE, 0xFE, 0xFC, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
+    { 0x00, 0x0E, 0x0F, 0x0F, 0x0F, 0x0F, 0x0F, 0x1F, 0x1F, 0x1F, 0xFF, 0xFE, 0xFC, 0x9C,
+      0x9C, 0xFF, 0xFF, 0xFF, 0x8F, 0x87, 0x83, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
+    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFC, 0xFE, 0xFF, 0xFF, 0xFF, 0x1F, 0x03,
+      0x03, 0x03, 0x07, 0x0F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x0F, 0x0F, 0x07, 0x00 },
+    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x07, 0x07, 0x07, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
+  },
+  { // Frame 2 (45.0 deg CW)
+    { 0x00, 0x00, 0x00, 0xE0, 0xF0, 0xF0, 0xF0, 0xF0, 0xF0, 0xE0, 0xE0, 0xC0, 0xC0, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x80, 0xE0, 0xF8, 0xF8, 0xF8, 0xF0, 0x00, 0x00, 0x00, 0x00 },
+    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x81, 0x83, 0xC3, 0xC7, 0xE7, 0xFF, 0xFF, 0x9F,
+      0x9C, 0xF8, 0xF8, 0x7E, 0x3F, 0x3F, 0x1F, 0x1F, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00 },
+    { 0x00, 0x00, 0x00, 0x00, 0xF8, 0xFE, 0xFF, 0xFF, 0x7F, 0x1F, 0x07, 0x01, 0x01, 0x03,
+      0x0F, 0x3F, 0x3F, 0x7E, 0x7E, 0xFC, 0xFC, 0xF8, 0xF8, 0xF0, 0x70, 0x00, 0x00, 0x00 },
+    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
+  },
+  { // Frame 3 (67.5 deg CW)
+    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x1C, 0x3C, 0x7E, 0xFC, 0xFC, 0xF8, 0xF0,
+      0xE0, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xC0, 0x80, 0x00, 0x00 },
+    { 0x00, 0x00, 0x00, 0x80, 0xC0, 0xE0, 0xF0, 0xF0, 0xF0, 0xF0, 0xF0, 0xFB, 0xFF, 0x9F,
+      0x9F, 0xFF, 0xF8, 0xF0, 0xF8, 0xF8, 0xFC, 0xFE, 0x7F, 0x3F, 0x1F, 0x0F, 0x02, 0x00 },
+    { 0x00, 0x04, 0x1F, 0x3F, 0x1F, 0x0F, 0x07, 0x03, 0x01, 0x01, 0x00, 0x01, 0x3F, 0x7F,
+      0xFF, 0xFF, 0xFD, 0xF0, 0xE0, 0xC0, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
+    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x01, 0x03, 0x03, 0x07, 0x03, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
+  }
+};
+
+uint16_t getFanAnimIntervalMs(uint8_t pct) {
+  // Scale blade angular speed linearly with fanSpeedPct:
+  //   1% -> 500 ms, 5% -> 375 ms, 25% -> 176 ms, 50% -> 107 ms, 75% -> 76 ms, 100% -> 60 ms.
+  uint16_t speedUnits = 12U + static_cast<uint16_t>((static_cast<uint16_t>(pct) * 88U) / 100U);
+  uint16_t intervalMs = static_cast<uint16_t>(6000U / speedUnits);
+  if (intervalMs < FAN_ANIM_MIN_INTERVAL_MS) {
+    intervalMs = static_cast<uint16_t>(FAN_ANIM_MIN_INTERVAL_MS);
+  } else if (intervalMs > FAN_ANIM_MAX_INTERVAL_MS) {
+    intervalMs = static_cast<uint16_t>(FAN_ANIM_MAX_INTERVAL_MS);
+  }
+  return intervalMs;
+}
+
+void renderOledFanIconPage(uint8_t frameIdx, uint8_t page) {
+  if (frameIdx >= OLED_FAN_ICON_FRAMES) {
+    frameIdx = 0;
+  }
+  oled.setCursor(OLED_FAN_ICON_COL, OLED_FAN_ICON_ROW + page);
+  for (uint8_t col = 0; col < (OLED_FAN_ICON_WIDTH - 1); ++col) {
+    oled.ssd1306WriteRamBuf(pgm_read_byte(&kFanIconFrames[frameIdx][page][col]));
+  }
+  // Final byte uses ssd1306WriteRam() to flush the buffered Wire transaction immediately.
+  oled.ssd1306WriteRam(
+    pgm_read_byte(&kFanIconFrames[frameIdx][page][OLED_FAN_ICON_WIDTH - 1]));
+}
+
+void formatOledFanValue(uint8_t pct, char out[OLED_VALUE_CHARS]) {
+  if (pct == 0) {
+    out[0] = 'O';
+    out[1] = 'F';
+    out[2] = 'F';
+    out[3] = ' ';
+  } else if (pct < 10) {
+    out[0] = static_cast<char>('0' + pct);
+    out[1] = '%';
+    out[2] = ' ';
+    out[3] = ' ';
+  } else if (pct < 100) {
+    out[0] = static_cast<char>('0' + (pct / 10));
+    out[1] = static_cast<char>('0' + (pct % 10));
+    out[2] = '%';
+    out[3] = ' ';
   } else {
-    buf[0] = '1';
-    buf[1] = '0';
-    buf[2] = '0';
-    buf[3] = '%';
+    out[0] = '1';
+    out[1] = '0';
+    out[2] = '0';
+    out[3] = '%';
   }
-  buf[4] = '\0';
-
-  oled.set2X();
-  oled.setCursor(0, 3);
-  oled.print(buf);
 }
 
-uint8_t getSerialStatusCode() {
-  if (!isSerialConnected()) {
-    return 0;  // Standby (standalone local Enc #2 fan control)
-  }
-  return serialFanSynced ? 2 : 1;  // 2 = Host-synced (SimHub), 1 = Serial open
-}
-
-void renderOledStatusLine(uint8_t serState) {
+void renderOledSyncTag(bool synced) {
+  oled.setFont(Adafruit5x7);
   oled.set1X();
-  oled.setCursor(0, 6);
-  if (serState == 2) {
-    oled.print(F("SER: SYNCED   "));
-  } else if (serState == 1) {
-    oled.print(F("SER: CONNECTED"));
-  } else {
-    oled.print(F("SER: STANDBY  "));
+  oled.setCursor(OLED_SYNC_TAG_COL, OLED_SYNC_TAG_ROW);
+  oled.print(synced ? F("SYNC") : F("    "));
+}
+
+void renderOledFanValueChar(uint8_t idx) {
+  oled.setFont(X11fixed7x14B);
+  oled.set2X();
+  oled.setCursor(OLED_VALUE_COL + static_cast<uint8_t>(idx * OLED_VALUE_CHAR_W),
+                 OLED_VALUE_ROW);
+  oled.write(static_cast<uint8_t>(oledValueTarget[idx]));
+  oledValueLast[idx] = oledValueTarget[idx];
+}
+
+void recoverOledI2cBus() {
+  Wire.end();
+
+  // I2C bus-clear (up to 9 SCL pulses) to release an SSD1306 holding SDA low.
+  pinMode(SDA, INPUT_PULLUP);
+  pinMode(SCL, OUTPUT);
+  for (uint8_t i = 0; i < 9; ++i) {
+    digitalWrite(SCL, LOW);
+    delayMicroseconds(10);
+    digitalWrite(SCL, HIGH);
+    delayMicroseconds(10);
+    if (digitalRead(SDA) == HIGH) {
+      break;
+    }
+  }
+
+  // Generate a clean STOP condition (SDA rising while SCL is HIGH).
+  pinMode(SDA, OUTPUT);
+  digitalWrite(SDA, LOW);
+  delayMicroseconds(10);
+  digitalWrite(SCL, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(SDA, HIGH);
+  delayMicroseconds(10);
+  pinMode(SDA, INPUT_PULLUP);
+  pinMode(SCL, INPUT_PULLUP);
+
+  Wire.begin();
+  Wire.setWireTimeout(OLED_I2C_TIMEOUT_US, true);
+  Wire.setClock(OLED_I2C_CLOCK_HZ);
+  Wire.clearWireTimeoutFlag();
+}
+
+void handleOledI2cTimeout(unsigned long nowMs, bool retryValue, bool retryIcon) {
+  recoverOledI2cBus();
+  oledValueCharIdx = OLED_VALUE_CHARS;
+  oledFanDrawPage = OLED_FAN_ICON_PAGES;
+  if (retryValue) {
+    for (uint8_t i = 0; i < OLED_VALUE_CHARS; ++i) {
+      oledValueLast[i] = 0;
+    }
+    oledValueDirty = true;
+  }
+  if (retryIcon) {
+    oledFanIconDirty = true;
+    lastFanAnimMs = nowMs;
+  }
+  lastOledRefreshMs = nowMs;
+  if (canWriteSerial()) {
+    Serial.println(F("OLED I2C TIMEOUT -> RECOVERED"));
   }
 }
 
 void initOledDisplay() {
   Wire.begin();
-#if defined(WIRE_HAS_TIMEOUT)
-  // Guard against I2C lockup if OLED is disconnected during bench testing.
-  Wire.setWireTimeout(3000, true);
-#endif
+  // Note: arduino:avr's Wire.h provides setWireTimeout() without defining WIRE_HAS_TIMEOUT.
+  // Calling it unconditionally prevents infinite TWI waits on breadboard I2C glitches.
+  Wire.setWireTimeout(OLED_I2C_TIMEOUT_US, true);
   Wire.setClock(OLED_I2C_CLOCK_HZ);
+  Wire.clearWireTimeoutFlag();
 
   Wire.beginTransmission(OLED_I2C_ADDR);
   oledPresent = (Wire.endTransmission() == 0);
@@ -626,34 +785,36 @@ void initOledDisplay() {
   }
 
   oled.begin(&Adafruit128x64, OLED_I2C_ADDR);
-  oled.setFont(Adafruit5x7);
   oled.clear();
 
-  // Static frame drawn once at boot:
-  // Adafruit5x7 is 6 px/char at 1X (21 chars/line) and 12 px/char at 2X.
+  // Static header drawn once at boot (rows 0..1, 1X Adafruit5x7).
+  oled.setFont(Adafruit5x7);
   oled.set1X();
   oled.setCursor(0, 0);
-  oled.print(F("FAN SPEED"));
+  oled.print(F("STATIC WIND"));
 
   oled.setCursor(0, 1);
   oled.print(F("---------------------"));
 
-  renderOledFanValue();
-
-  lastOledSerState = getSerialStatusCode();
-  renderOledStatusLine(lastOledSerState);
-
-  oled.set1X();
-  oled.setCursor(0, 7);
-#if FAN_ENC_SUPPRESS_HID
-  oled.print(F("HID: 6 BTN + FAN"));
-#else
-  oled.print(F("HID: 9 BTN READY"));
-#endif
+  // Initial large 2X value readout ("OFF ") and static upright 28x28 fan icon.
+  formatOledFanValue(fanSpeedPct, oledValueTarget);
+  for (uint8_t i = 0; i < OLED_VALUE_CHARS; ++i) {
+    renderOledFanValueChar(i);
+  }
+  fanAnimFrame = 0;
+  for (uint8_t page = 0; page < OLED_FAN_ICON_PAGES; ++page) {
+    renderOledFanIconPage(fanAnimFrame, page);
+  }
 
   oledValueDirty = false;
-  oledStatusDirty = false;
+  oledFanIconDirty = false;
+  oledSyncTagDirty = false;
+  oledValueRanLast = false;
+  lastOledSyncTag = false;
+  oledValueCharIdx = OLED_VALUE_CHARS;
+  oledFanDrawPage = OLED_FAN_ICON_PAGES;
   lastOledRefreshMs = millis();
+  lastFanAnimMs = lastOledRefreshMs;
 }
 
 void updateOled(unsigned long nowMs) {
@@ -661,13 +822,55 @@ void updateOled(unsigned long nowMs) {
     return;
   }
 
-  uint8_t serState = getSerialStatusCode();
-  if (serState != lastOledSerState) {
-    lastOledSerState = serState;
-    oledStatusDirty = true;
+  if (serialFanSynced != lastOledSyncTag) {
+    lastOledSyncTag = serialFanSynced;
+    oledSyncTagDirty = true;
   }
 
-  if (!oledValueDirty && !oledStatusDirty) {
+  // Continue any in-progress sliced redraw (1 changed char or 1 icon page per loop()
+  // keeps peak I2C blocking low so KY-040 quadrature polling never drops edges).
+  if (oledValueCharIdx < OLED_VALUE_CHARS) {
+    while (oledValueCharIdx < OLED_VALUE_CHARS &&
+           oledValueTarget[oledValueCharIdx] == oledValueLast[oledValueCharIdx]) {
+      ++oledValueCharIdx;
+    }
+    if (oledValueCharIdx < OLED_VALUE_CHARS) {
+      renderOledFanValueChar(oledValueCharIdx);
+      ++oledValueCharIdx;
+    }
+    if (Wire.getWireTimeoutFlag()) {
+      handleOledI2cTimeout(nowMs, true, false);
+      return;
+    }
+    if (oledValueCharIdx >= OLED_VALUE_CHARS) {
+      lastOledRefreshMs = nowMs;
+    }
+    return;
+  }
+
+  if (oledFanDrawPage < OLED_FAN_ICON_PAGES) {
+    renderOledFanIconPage(oledFanDrawFrame, oledFanDrawPage);
+    ++oledFanDrawPage;
+    if (Wire.getWireTimeoutFlag()) {
+      handleOledI2cTimeout(nowMs, false, true);
+      return;
+    }
+    if (oledFanDrawPage >= OLED_FAN_ICON_PAGES) {
+      lastOledRefreshMs = nowMs;
+      lastFanAnimMs = nowMs;
+    }
+    return;
+  }
+
+  // Advance animation frame when fan is running.
+  if (fanSpeedPct > 0 && !oledFanIconDirty) {
+    if ((nowMs - lastFanAnimMs) >= getFanAnimIntervalMs(fanSpeedPct)) {
+      fanAnimFrame = static_cast<uint8_t>((fanAnimFrame + 1U) % OLED_FAN_ICON_FRAMES);
+      oledFanIconDirty = true;
+    }
+  }
+
+  if (!oledValueDirty && !oledFanIconDirty && !oledSyncTagDirty) {
     return;
   }
 
@@ -675,15 +878,46 @@ void updateOled(unsigned long nowMs) {
     return;
   }
 
-  if (oledValueDirty) {
-    renderOledFanValue();
+  if (oledSyncTagDirty) {
+    renderOledSyncTag(lastOledSyncTag);
+    if (Wire.getWireTimeoutFlag()) {
+      handleOledI2cTimeout(nowMs, false, false);
+      oledSyncTagDirty = true;
+      return;
+    }
+    oledSyncTagDirty = false;
+    lastOledRefreshMs = nowMs;
+  } else if (oledValueDirty && (!oledFanIconDirty || !oledValueRanLast)) {
+    formatOledFanValue(fanSpeedPct, oledValueTarget);
     oledValueDirty = false;
-  } else if (oledStatusDirty) {
-    renderOledStatusLine(lastOledSerState);
-    oledStatusDirty = false;
+    oledValueRanLast = true;
+    oledValueCharIdx = 0;
+    while (oledValueCharIdx < OLED_VALUE_CHARS &&
+           oledValueTarget[oledValueCharIdx] == oledValueLast[oledValueCharIdx]) {
+      ++oledValueCharIdx;
+    }
+    if (oledValueCharIdx < OLED_VALUE_CHARS) {
+      renderOledFanValueChar(oledValueCharIdx);
+      ++oledValueCharIdx;
+    }
+    if (Wire.getWireTimeoutFlag()) {
+      handleOledI2cTimeout(nowMs, true, false);
+      return;
+    }
+    if (oledValueCharIdx >= OLED_VALUE_CHARS) {
+      lastOledRefreshMs = nowMs;
+    }
+  } else if (oledFanIconDirty) {
+    oledFanDrawFrame = fanAnimFrame;
+    oledFanDrawPage = 0;
+    oledFanIconDirty = false;
+    oledValueRanLast = false;
+    renderOledFanIconPage(oledFanDrawFrame, oledFanDrawPage);
+    ++oledFanDrawPage;
+    if (Wire.getWireTimeoutFlag()) {
+      handleOledI2cTimeout(nowMs, false, true);
+    }
   }
-
-  lastOledRefreshMs = nowMs;
 }
 
 // -----------------------------------------------------------------------------

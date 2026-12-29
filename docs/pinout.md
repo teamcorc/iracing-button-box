@@ -7,8 +7,8 @@
 
 | Pin | Function | Component | Wiring Notes |
 | --- | --- | --- | --- |
-| **D2** | I2C `SDA` | 0.96" OLED (SSD1306, 128x64, `0x3C`) | Hardware I2C SDA on ATmega32U4 (`Wire`, 400 kHz) |
-| **D3** | I2C `SCL` | 0.96" OLED (SSD1306, 128x64, `0x3C`) | Hardware I2C SCL on ATmega32U4 (`Wire`, 400 kHz) |
+| **D2** | I2C `SDA` | 0.96" OLED (SSD1306, 128x64, `0x3C`) | Hardware I2C SDA on ATmega32U4 (`Wire`, 200 kHz) |
+| **D3** | I2C `SCL` | 0.96" OLED (SSD1306, 128x64, `0x3C`) | Hardware I2C SCL on ATmega32U4 (`Wire`, 200 kHz) |
 | **D4** | Button 1 | 7mm Momentary Push Button #1 | `INPUT_PULLUP`; other leg to `GND` (HID #1) |
 | **D5** | Button 2 | 7mm Momentary Push Button #2 | `INPUT_PULLUP`; other leg to `GND` (HID #2) |
 | **D6** | Button 3 *(Deferred)* | 12mm Momentary Push Button | `INPUT_PULLUP`; other leg to `GND` (deferred on Rev 2 build; kept in HID map as #3) |
@@ -67,7 +67,7 @@ The Leonardo enumerates as a native USB HID Gamepad with **9 buttons** and **0 a
 
 The firmware runs a non-blocking line parser on USB `Serial` (`115200` baud, CR or LF terminated, case-insensitive) that accepts:
 
-- `FAN:OFF` — sets `fanSpeedPct = 0` (`OFF`), updates the OLED/Blue LED, and enters host-synced mode (`SER: SYNCED`).
-- `FAN:0` .. `FAN:100` — sets `fanSpeedPct` to the requested integer percentage (`0..100`), updates the OLED/Blue LED, and enters host-synced mode (`SER: SYNCED`).
+- `FAN:OFF` — sets `fanSpeedPct = 0` (`OFF`), updates the OLED/Blue LED, and enters host-synced mode (shows the top-right `SYNC` badge next to `STATIC WIND`).
+- `FAN:0` .. `FAN:100` — sets `fanSpeedPct` to the requested integer percentage (`0..100`), updates the OLED/Blue LED, and enters host-synced mode (shows `SYNC`).
 - `FAN:?` — queries current fan state without changing it; replies `FAN:OFF` or `FAN:<N>`.
-- **Host-synced mode:** While USB serial stays connected after receiving a `FAN:*` update (e.g., from SimHub's *Custom serial devices* plugin), Encoder #2 still emits HID buttons (`B04`/`B07`/`B08`) to the host without locally fighting the host-reported value; disconnecting serial returns automatically to standalone local control (`SER: STANDBY`).
+- **Host-synced mode (`Serial.dtr()`):** Requires the host to assert `DTR` (checked via `Serial.dtr()`, avoiding Windows `usbser.sys` latched-`RTS` issues). While `DTR` stays asserted after receiving a `FAN:*` update (e.g., from SimHub's *Custom serial devices* plugin), Encoder #2 still emits HID buttons (`B04`/`B07`/`B08`) to the host without locally fighting the host-reported value; dropping `DTR` (disabling/closing the serial port) clears `SYNC` and restores standalone local control automatically. Bottom OLED `SER:` / `HID:` status rows are omitted in favor of the larger `2X` value readout and 28×28 fan graphic.
