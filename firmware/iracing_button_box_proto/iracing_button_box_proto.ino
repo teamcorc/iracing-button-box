@@ -153,6 +153,17 @@ uint8_t serialCmdLen      = 0;
 bool serialCmdOverflow    = false;
 
 // -----------------------------------------------------------------------------
+// Non-Blocking Serial State Helper
+// -----------------------------------------------------------------------------
+// IMPORTANT: On ATmega32U4 (AVR core CDC.cpp), Serial_::operator bool()
+// executes a hardcoded delay(10). Polling it in loop() caps loop() to 100 Hz,
+// adding button lag and dropping KY-040 quadrature edges. Checking DTR/RTS
+// reads the same USB lineState directly with zero delay.
+inline bool isSerialConnected() {
+  return Serial.dtr() || Serial.rts();
+}
+
+// -----------------------------------------------------------------------------
 // Debounced Momentary Button (INPUT_PULLUP, active LOW)
 // -----------------------------------------------------------------------------
 struct DebouncedButton {
@@ -308,7 +319,7 @@ struct RotaryEncoder {
       if (emitHid) {
         enqueue(step);
       }
-      if (Serial) {
+      if (isSerialConnected()) {
         Serial.print(label);
         Serial.println(step > 0 ? F(" -> CW") : F(" -> CCW"));
       }
@@ -372,7 +383,7 @@ constexpr uint8_t IDX_ENC_2 = 1;
 // Fan Control & Serial Protocol Helpers
 // -----------------------------------------------------------------------------
 void printFanState() {
-  if (!Serial) {
+  if (!isSerialConnected()) {
     return;
   }
   if (fanSpeedPct == 0) {
@@ -438,7 +449,7 @@ void handleSerialCommand(char* line) {
   }
 
   if (strncmp(line, "FAN:", 4) != 0) {
-    if (Serial) {
+    if (isSerialConnected()) {
       Serial.println(F("ERR:CMD"));
     }
     return;
@@ -457,7 +468,7 @@ void handleSerialCommand(char* line) {
   }
 
   if (*arg == '\0') {
-    if (Serial) {
+    if (isSerialConnected()) {
       Serial.println(F("ERR:FAN"));
     }
     return;
@@ -466,14 +477,14 @@ void handleSerialCommand(char* line) {
   uint16_t parsed = 0;
   for (const char* p = arg; *p != '\0'; ++p) {
     if (*p < '0' || *p > '9') {
-      if (Serial) {
+      if (isSerialConnected()) {
         Serial.println(F("ERR:FAN"));
       }
       return;
     }
     parsed = parsed * 10U + static_cast<uint16_t>(*p - '0');
     if (parsed > FAN_MAX_PCT) {
-      if (Serial) {
+      if (isSerialConnected()) {
         Serial.println(F("ERR:FAN"));
       }
       return;
@@ -588,7 +599,7 @@ void initOledDisplay() {
 
   renderOledFanValue();
 
-  lastSerialConnected = static_cast<bool>(Serial);
+  lastSerialConnected = isSerialConnected();
   renderOledStatusLine(lastSerialConnected);
 
   oled.set1X();
@@ -609,7 +620,7 @@ void updateOled(unsigned long nowMs) {
     return;
   }
 
-  bool serialConnected = static_cast<bool>(Serial);
+  bool serialConnected = isSerialConnected();
   if (serialConnected != lastSerialConnected) {
     lastSerialConnected = serialConnected;
     oledStatusDirty = true;
@@ -686,7 +697,7 @@ void setup() {
   Joystick.setButton(HID_ENC2_CCW, 0);
   Joystick.sendState();
 
-  if (Serial) {
+  if (isSerialConnected()) {
     Serial.println(F("iRacing Button Box Rev 2 Ready"));
     Serial.print(F("OLED 0x3C: "));
     Serial.println(oledPresent ? F("OK") : F("NOT DETECTED"));
@@ -712,7 +723,7 @@ void loop() {
         hidDirty = true;
       }
 
-      if (Serial) {
+      if (isSerialConnected()) {
         Serial.print(buttons[i].label);
         Serial.println(buttons[i].stablePressed ? F(" PRESSED") : F(" RELEASED"));
       }
@@ -722,14 +733,14 @@ void loop() {
         if (i == IDX_BTN_1) {
           redLedLatched = !redLedLatched;
           digitalWrite(PIN_LED_RED, redLedLatched ? HIGH : LOW);
-          if (Serial) {
+          if (isSerialConnected()) {
             Serial.println(redLedLatched ? F("RED LED (A0) -> ON")
                                          : F("RED LED (A0) -> OFF"));
           }
         } else if (i == IDX_BTN_2) {
           blueLedLatched = !blueLedLatched;
           digitalWrite(PIN_LED_BLUE, blueLedLatched ? HIGH : LOW);
-          if (Serial) {
+          if (isSerialConnected()) {
             Serial.println(blueLedLatched ? F("BLUE LED (A1) -> ON")
                                           : F("BLUE LED (A1) -> OFF"));
           }
