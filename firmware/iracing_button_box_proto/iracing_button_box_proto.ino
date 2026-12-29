@@ -101,8 +101,8 @@ constexpr unsigned long ENCODER_GAP_MS    = 20UL;  // Release gap between pulses
 constexpr unsigned long STARTUP_BLINK_MS  = 250UL;
 
 // Set to -1 if CW/CCW reads inverted on your physical KY-040 modules.
-constexpr int8_t ENC1_DIRECTION   = 1;
-constexpr int8_t ENC2_DIRECTION   = 1;
+constexpr int8_t ENC1_DIRECTION   = -1;
+constexpr int8_t ENC2_DIRECTION   = -1;
 constexpr int8_t EDGES_PER_DETENT = 4;
 
 // -----------------------------------------------------------------------------
