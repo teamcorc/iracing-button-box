@@ -5,12 +5,25 @@ Prototype USB HID button box for iRacing built on a **Siyeenove Leonardo R3 (ATm
 ## Hardware Overview
 
 - **Controller:** Arduino Leonardo R3 compatible (ATmega32U4, native USB HID)
-- **Display:** 0.96" I2C OLED (SSD1306, 128x64, address `0x3C`) on `D2` (`SDA`) / `D3` (`SCL`)
-- **Push Buttons:** 2x 7mm momentary (`D4`, `D5`) + 1x 12mm momentary (`D6`) using internal `INPUT_PULLUP` (no external 10kΩ pull-ups required)
+- **Display:** 0.96" I2C OLED (SSD1306, 128x64, address `0x3C`, onboard `662K` 3.3V regulator powered on the 5V rail) on `D2` (`SDA`) / `D3` (`SCL`) at 400 kHz I2C
+- **Push Buttons:** 2x 7mm momentary (`D4`, `D5`) + 1x 12mm momentary (`D6`, **deferred** on Rev 2 build) using internal `INPUT_PULLUP` (no external 10kΩ pull-ups required)
 - **Rotary Encoders:** 2x KY-040 encoders (`D7`/`D8`/`D9` and `D10`/`D11`/`D12`) with quadrature detent decoding and `INPUT_PULLUP` on `SW`
-- **Status LEDs:** 2x 5mm standard LEDs on `A0` and `A1` with **220Ω** series resistors to `GND` (or **330Ω** for extra-bright red/yellow/orange LEDs)
+- **Status LEDs:** 5mm **Red LED** on `A0` and 5mm **Blue LED** on `A1` with **220Ω** series resistors to `GND` (or **330Ω** for extra-bright red/yellow/orange LEDs)
+- **Reserved Pin:** `D13` (`PIN_FAN_PWM_RESERVED`) is reserved for future fan driver PWM output
 
-See [docs/pinout.md](docs/pinout.md) for the complete pin map, resistor notes, and 9-button USB HID mapping.
+See [docs/pinout.md](docs/pinout.md) for the complete pin map, resistor notes, Rev 2 LED latch behavior, and 9-button USB HID mapping.
+
+## Rev 2 Features
+
+- **Fan Speed Control & OLED Readout:**
+  - **Encoder #2 (`D10`/`D11`):** Adjusts `fanSpeedPct` in **5% steps**, clamped `0..100` (boots at `OFF` / `0%`).
+  - **Encoder #2 `SW` (`D12`):** Toggles between `OFF` (`0%`) and the last non-zero speed (defaults to `50%` if toggled on from `0%`).
+  - **HID Compatibility:** Keeps all 9 USB HID buttons active (including Encoder #2 `SW` = Win #5, `CW` = Win #8, `CCW` = Win #9) unless `#define FAN_ENC_SUPPRESS_HID 1` is set at compile time (default `0`).
+  - **Flicker-Free Partial Redraw:** Runs I2C at `400 kHz` (with `Wire.setWireTimeout(3000, true)` and `0x3C` presence probe), redraws only the `FAN SPEED` value (`OFF` or `<N>%`, space-padded without `clear()`) or serial status line when changed, and caps redraw cadence to `<= ~16.7 Hz` (`60 ms`) so KY-040 quadrature polling never drops edges.
+- **Latched LED Toggles:**
+  - Startup performs a **250 ms** sanity blink on `A0` (Red) and `A1` (Blue), then both LEDs start **OFF**.
+  - **Button 1 (`D4`):** Debounced press edge toggles `redLedLatched` (`A0`) ON/OFF while still sending momentary USB HID Button 1.
+  - **Button 2 (`D5`):** Debounced press edge toggles `blueLedLatched` (`A1`) ON/OFF while still sending momentary USB HID Button 2.
 
 ## Repository Structure
 
@@ -19,10 +32,10 @@ iracing-button-box/
 ├── AGENTS.md                                       # Local/review workflow & engineering rules
 ├── README.md
 ├── docs/
-│   └── pinout.md                                   # Complete hardware pinout & HID button map
+│   └── pinout.md                                   # Complete hardware pinout, latches & HID map
 └── firmware/
     └── iracing_button_box_proto/
-        └── iracing_button_box_proto.ino            # Baseline prototype sketch
+        └── iracing_button_box_proto.ino            # Rev 2 Leonardo USB HID + OLED + Fan sketch
 ```
 
 ## Software & Libraries
@@ -44,8 +57,8 @@ iracing-button-box/
 ```powershell
 $cli = "C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe"
 
-# Compile
-& $cli compile --fqbn arduino:avr:leonardo firmware/iracing_button_box_proto
+# Compile with all warnings enabled
+& $cli compile --fqbn arduino:avr:leonardo --warnings all firmware/iracing_button_box_proto
 
 # List connected boards / COM ports
 & $cli board list
@@ -54,6 +67,12 @@ $cli = "C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino
 & $cli upload -p COMx --fqbn arduino:avr:leonardo firmware/iracing_button_box_proto
 ```
 
-## Serial Monitor
+## Serial Monitor & Fan Commands (115200 Baud)
 
-Open the Serial Monitor at **115200 baud** to observe boot diagnostics, debounced button presses/releases, and rotary encoder CW/CCW detents. Boot does **not** block waiting for `Serial`, so the button box works standalone on a sim rig without a terminal attached.
+Open the Serial Monitor at **115200 baud** (with Newline or CR line ending) to observe boot diagnostics, debounced button presses/releases, LED latch toggles, rotary encoder detents, and to send optional fan speed commands. Boot does **not** block waiting for `Serial`, so the button box works standalone on a sim rig without a terminal attached.
+
+| Command | Action | Response |
+| --- | --- | --- |
+| `FAN:OFF` | Set fan speed to `0%` (`OFF`) | `FAN:OFF` |
+| `FAN:0`..`FAN:100` | Set fan speed to exact integer percentage (`0`..`100`) | `FAN:OFF` (for `0`) or `FAN:<N>` |
+| `FAN:?` | Query current fan speed | `FAN:OFF` or `FAN:<N>` |
