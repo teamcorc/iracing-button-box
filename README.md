@@ -75,6 +75,21 @@ Open the Serial Monitor at **115200 baud** (with Newline or CR line ending) to o
 
 | Command | Action | Response |
 | --- | --- | --- |
-| `FAN:OFF` | Set fan speed to `0%` (`OFF`) | `FAN:OFF` |
-| `FAN:0`..`FAN:100` | Set fan speed to exact integer percentage (`0`..`100`) | `FAN:OFF` (for `0`) or `FAN:<N>` |
+| `FAN:OFF` | Set fan speed to `0%` (`OFF`) | `FAN:OFF` (when changed) |
+| `FAN:0`..`FAN:100` | Set fan speed to exact integer percentage (`0`..`100`) | `FAN:OFF` (for `0`) or `FAN:<N>` (when changed) |
 | `FAN:?` | Query current fan speed | `FAN:OFF` or `FAN:<N>` |
+
+### SimHub Live Sync Setup (Custom Serial Device)
+
+To keep the OLED and Blue LED (`A1`) locked to SimHub's live **Static wind** output with zero drift:
+
+1. In SimHub's bottom-left sidebar, click **Add/remove features** and enable **Custom serial devices**.
+2. In **ShakeIt Wind → Effects Profile → Static wind**, check **Export output value as a property** (e.g., `Custom_StaticWind` → exports `ShakeITMotorsV3Plugin.Export.Custom_StaticWind.All`).
+3. Under **Custom serial devices → Add new device**, select your Leonardo port (e.g., `COM6`), set **115200 baud** with **DTR enabled**, and add an **Update message** using **JavaScript**:
+   ```javascript
+   var v = Math.round($prop('ShakeITMotorsV3Plugin.Export.Custom_StaticWind.All') || 0);
+   if (v <= 0) return 'FAN:OFF\n';
+   if (v > 100) v = 100;
+   return 'FAN:' + v + '\n';
+   ```
+4. Enable the device — the OLED row 6 displays `SER: SYNCED` and tracks SimHub's exact wind output and mute state (temporarily disable the device in SimHub before re-flashing the Leonardo over USB).
