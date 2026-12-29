@@ -22,8 +22,9 @@ See [docs/pinout.md](docs/pinout.md) for the complete pin map, resistor notes, R
   - **Flicker-Free Partial Redraw:** Runs I2C at `400 kHz` (with `Wire.setWireTimeout(3000, true)` and `0x3C` presence probe), redraws only the `FAN SPEED` value (`OFF` or `<N>%`, space-padded without `clear()`) or serial status line when changed, and caps redraw cadence to `<= ~16.7 Hz` (`60 ms`) so KY-040 quadrature polling never drops edges.
 - **Latched LED Toggles:**
   - Startup performs a **250 ms** sanity blink on `A0` (Red) and `A1` (Blue), then both LEDs start **OFF**.
-  - **Button 1 (`D4`):** Debounced press edge toggles `redLedLatched` (`A0`) ON/OFF while still sending momentary USB HID Button 1.
-  - **Button 2 (`D5`):** Debounced press edge toggles `blueLedLatched` (`A1`) ON/OFF while still sending momentary USB HID Button 2.
+  - **Encoder #1 `SW` (`D9`):** Debounced press edge toggles `redLedLatched` (`A0`) ON/OFF while still sending momentary USB HID Button 4.
+  - **Encoder #2 `SW` (`D12`):** Debounced press edge toggles `blueLedLatched` (`A1`) ON/OFF alongside toggling fan speed `OFF` ↔ last non-zero (and momentary USB HID Button 5 when `FAN_ENC_SUPPRESS_HID = 0`).
+  - **Buttons 1 & 2 (`D4`, `D5`):** Pure momentary USB HID Buttons 1 & 2.
 
 ## Repository Structure
 

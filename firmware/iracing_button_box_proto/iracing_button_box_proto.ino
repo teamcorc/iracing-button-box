@@ -6,15 +6,15 @@
  * Pin Map:
  *   D2  -> OLED SDA (0.96" SSD1306, 128x64, I2C 0x3C, 400 kHz)
  *   D3  -> OLED SCL (module has onboard 662K 3.3V regulator, powered from 5V rail)
- *   D4  -> 7mm Momentary Button #1 (INPUT_PULLUP; HID #1 + toggles Red LED A0)
- *   D5  -> 7mm Momentary Button #2 (INPUT_PULLUP; HID #2 + toggles Blue LED A1)
+ *   D4  -> 7mm Momentary Button #1 (INPUT_PULLUP; HID #1)
+ *   D5  -> 7mm Momentary Button #2 (INPUT_PULLUP; HID #2)
  *   D6  -> 12mm Momentary Button   (INPUT_PULLUP; HID #3, deferred on Rev 2 build)
  *   D7  -> KY-040 Encoder #1 CLK   (INPUT_PULLUP)
  *   D8  -> KY-040 Encoder #1 DT    (INPUT_PULLUP)
- *   D9  -> KY-040 Encoder #1 SW    (INPUT_PULLUP, closes to GND)
+ *   D9  -> KY-040 Encoder #1 SW    (INPUT_PULLUP; HID #4 + toggles Red LED A0)
  *   D10 -> KY-040 Encoder #2 CLK   (INPUT_PULLUP; Fan Speed +/-5% + HID #8/#9)
  *   D11 -> KY-040 Encoder #2 DT    (INPUT_PULLUP; Fan Speed +/-5% + HID #8/#9)
- *   D12 -> KY-040 Encoder #2 SW    (INPUT_PULLUP; Fan ON/OFF toggle + HID #5)
+ *   D12 -> KY-040 Encoder #2 SW    (INPUT_PULLUP; Fan ON/OFF + toggles Blue LED A1 + HID #5)
  *   D13 -> RESERVED (PIN_FAN_PWM_RESERVED) for future fan driver PWM output
  *   A0  -> 5mm Red LED Anode       (Cathode -> 220/330 ohm resistor -> GND)
  *   A1  -> 5mm Blue LED Anode      (Cathode -> 220/330 ohm resistor -> GND)
@@ -27,11 +27,11 @@
  *     red/yellow/orange LEDs).
  *
  * USB HID Virtual Button Map (9 buttons, 0 axes, 0 hats):
- *   0 (Win #1): 7mm Push Button #1 (D4)    - Momentary (+ latches Red LED A0)
- *   1 (Win #2): 7mm Push Button #2 (D5)    - Momentary (+ latches Blue LED A1)
+ *   0 (Win #1): 7mm Push Button #1 (D4)    - Momentary
+ *   1 (Win #2): 7mm Push Button #2 (D5)    - Momentary
  *   2 (Win #3): 12mm Push Button   (D6)    - Momentary (deferred hardware)
- *   3 (Win #4): Encoder #1 SW      (D9)    - Momentary
- *   4 (Win #5): Encoder #2 SW      (D12)   - Momentary (+ toggles fan ON/OFF)*
+ *   3 (Win #4): Encoder #1 SW      (D9)    - Momentary (+ latches Red LED A0)
+ *   4 (Win #5): Encoder #2 SW      (D12)   - Momentary (+ fan toggle + latches Blue LED A1)*
  *   5 (Win #6): Encoder #1 CW      (D7/8)  - 50 ms pulse per detent
  *   6 (Win #7): Encoder #1 CCW     (D7/8)  - 50 ms pulse per detent
  *   7 (Win #8): Encoder #2 CW      (D10/11)- 50 ms pulse per detent (+ fan +5%)*
@@ -728,23 +728,22 @@ void loop() {
         Serial.println(buttons[i].stablePressed ? F(" PRESSED") : F(" RELEASED"));
       }
 
-      // Handle debounced press-edge actions (latched LEDs & fan power toggle).
+      // Handle debounced press-edge actions (encoder SW LED latches & fan toggle).
       if (buttons[i].stablePressed) {
-        if (i == IDX_BTN_1) {
+        if (i == IDX_ENC1_SW) {
           redLedLatched = !redLedLatched;
           digitalWrite(PIN_LED_RED, redLedLatched ? HIGH : LOW);
           if (isSerialConnected()) {
             Serial.println(redLedLatched ? F("RED LED (A0) -> ON")
                                          : F("RED LED (A0) -> OFF"));
           }
-        } else if (i == IDX_BTN_2) {
+        } else if (i == IDX_ENC2_SW) {
           blueLedLatched = !blueLedLatched;
           digitalWrite(PIN_LED_BLUE, blueLedLatched ? HIGH : LOW);
           if (isSerialConnected()) {
             Serial.println(blueLedLatched ? F("BLUE LED (A1) -> ON")
                                           : F("BLUE LED (A1) -> OFF"));
           }
-        } else if (i == IDX_ENC2_SW) {
           toggleFanPower();
         }
       }

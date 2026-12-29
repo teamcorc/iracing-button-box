@@ -9,18 +9,18 @@
 | --- | --- | --- | --- |
 | **D2** | I2C `SDA` | 0.96" OLED (SSD1306, 128x64, `0x3C`) | Hardware I2C SDA on ATmega32U4 (`Wire`, 400 kHz) |
 | **D3** | I2C `SCL` | 0.96" OLED (SSD1306, 128x64, `0x3C`) | Hardware I2C SCL on ATmega32U4 (`Wire`, 400 kHz) |
-| **D4** | Button 1 | 7mm Momentary Push Button #1 | `INPUT_PULLUP`; other leg to `GND` (HID #1 + toggles Red LED `A0`) |
-| **D5** | Button 2 | 7mm Momentary Push Button #2 | `INPUT_PULLUP`; other leg to `GND` (HID #2 + toggles Blue LED `A1`) |
+| **D4** | Button 1 | 7mm Momentary Push Button #1 | `INPUT_PULLUP`; other leg to `GND` (HID #1) |
+| **D5** | Button 2 | 7mm Momentary Push Button #2 | `INPUT_PULLUP`; other leg to `GND` (HID #2) |
 | **D6** | Button 3 *(Deferred)* | 12mm Momentary Push Button | `INPUT_PULLUP`; other leg to `GND` (deferred on Rev 2 build; kept in HID map as #3) |
 | **D7** | Encoder 1 `CLK` | KY-040 Rotary Encoder #1 | Phase A (`INPUT_PULLUP`) |
 | **D8** | Encoder 1 `DT` | KY-040 Rotary Encoder #1 | Phase B (`INPUT_PULLUP`) |
-| **D9** | Encoder 1 `SW` | KY-040 Rotary Encoder #1 Push Switch | `INPUT_PULLUP` (closes to `GND` on press) |
+| **D9** | Encoder 1 `SW` | KY-040 Rotary Encoder #1 Push Switch | `INPUT_PULLUP` (HID #4 + toggles Red LED `A0`) |
 | **D10** | Encoder 2 `CLK` | KY-040 Rotary Encoder #2 | Phase A (`INPUT_PULLUP`; Fan Speed +/-5% + HID #8/#9) |
 | **D11** | Encoder 2 `DT` | KY-040 Rotary Encoder #2 | Phase B (`INPUT_PULLUP`; Fan Speed +/-5% + HID #8/#9) |
-| **D12** | Encoder 2 `SW` | KY-040 Rotary Encoder #2 Push Switch | `INPUT_PULLUP` (Fan ON/OFF toggle + HID #5) |
+| **D12** | Encoder 2 `SW` | KY-040 Rotary Encoder #2 Push Switch | `INPUT_PULLUP` (Fan ON/OFF toggle + toggles Blue LED `A1` + HID #5) |
 | **D13** | Fan PWM *(Reserved)* | Future Fan Driver Hardware | Reserved as `PIN_FAN_PWM_RESERVED = 13` (not driven in Rev 2) |
-| **A0** | Red LED Anode | 5mm Standard Red LED | Anode -> `A0`; Cathode -> series resistor -> `GND` (latched by Button 1 `D4`) |
-| **A1** | Blue LED Anode | 5mm Standard Blue LED | Anode -> `A1`; Cathode -> series resistor -> `GND` (latched by Button 2 `D5`) |
+| **A0** | Red LED Anode | 5mm Standard Red LED | Anode -> `A0`; Cathode -> series resistor -> `GND` (latched by Encoder 1 `SW` `D9`) |
+| **A1** | Blue LED Anode | 5mm Standard Blue LED | Anode -> `A1`; Cathode -> series resistor -> `GND` (latched by Encoder 2 `SW` `D12`) |
 | **5V** | Power Rail | OLED `VCC`, Encoder 1 `+`, Encoder 2 `+` | Shared 5V rail on breadboard (OLED module has onboard `662K` 3.3V regulator) |
 | **GND** | Ground Rail | OLED `GND`, Encoders `GND`, Button returns, LED cathodes | Shared GND rail on breadboard |
 
@@ -43,11 +43,11 @@ The Leonardo enumerates as a native USB HID Gamepad with **9 buttons** and **0 a
 
 | HID Button (0-based in sketch) | Windows / iRacing Button # | Physical Control | Behavior |
 | --- | --- | --- | --- |
-| `0` | Button 1 | 7mm Push Button #1 (`D4`) | Momentary HID + toggles Red LED (`A0`) latch on press edge |
-| `1` | Button 2 | 7mm Push Button #2 (`D5`) | Momentary HID + toggles Blue LED (`A1`) latch on press edge |
+| `0` | Button 1 | 7mm Push Button #1 (`D4`) | Momentary (held while pressed) |
+| `1` | Button 2 | 7mm Push Button #2 (`D5`) | Momentary (held while pressed) |
 | `2` | Button 3 | 12mm Push Button (`D6`, *deferred*) | Momentary (idle `HIGH` via `INPUT_PULLUP` until populated) |
-| `3` | Button 4 | KY-040 Encoder #1 `SW` (`D9`) | Momentary (held while pressed) |
-| `4` | Button 5 | KY-040 Encoder #2 `SW` (`D12`) | Momentary HID* + toggles fan `OFF` / last non-zero speed |
+| `3` | Button 4 | KY-040 Encoder #1 `SW` (`D9`) | Momentary HID + toggles Red LED (`A0`) latch on press edge |
+| `4` | Button 5 | KY-040 Encoder #2 `SW` (`D12`) | Momentary HID* + toggles fan `OFF`/last speed + toggles Blue LED (`A1`) latch |
 | `5` | Button 6 | KY-040 Encoder #1 **CW** (`D7`/`D8`) | 50 ms pulse per detent |
 | `6` | Button 7 | KY-040 Encoder #1 **CCW** (`D7`/`D8`) | 50 ms pulse per detent |
 | `7` | Button 8 | KY-040 Encoder #2 **CW** (`D10`/`D11`) | 50 ms pulse per detent* + fan speed `+5%` (clamped `0..100`) |
@@ -59,8 +59,9 @@ The Leonardo enumerates as a native USB HID Gamepad with **9 buttons** and **0 a
 
 - **Startup sanity check:** Both LEDs (`A0` Red, `A1` Blue) blink **ON** for **250 ms** during `setup()` so wiring polarity and solder joints can be verified immediately at power-on, then **both start OFF**.
 - **Runtime latches:**
-  - **Button 1 (`D4`):** Each debounced press edge toggles `redLedLatched` (`A0` Red LED) ON/OFF while Button 1 still reports as momentary USB HID Button 1.
-  - **Button 2 (`D5`):** Each debounced press edge toggles `blueLedLatched` (`A1` Blue LED) ON/OFF while Button 2 still reports as momentary USB HID Button 2.
+  - **Encoder #1 `SW` (`D9`):** Each debounced press edge toggles `redLedLatched` (`A0` Red LED) ON/OFF while still reporting momentary USB HID Button 4.
+  - **Encoder #2 `SW` (`D12`):** Each debounced press edge toggles `blueLedLatched` (`A1` Blue LED) ON/OFF alongside toggling fan speed `OFF` ↔ last non-zero (and momentary USB HID Button 5 when `FAN_ENC_SUPPRESS_HID = 0`).
+  - **Buttons 1 & 2 (`D4`, `D5`):** Report as pure momentary USB HID Buttons 1 & 2.
 
 ## Serial Command Syntax (115200 Baud)
 
