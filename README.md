@@ -19,6 +19,7 @@ See [docs/pinout.md](docs/pinout.md) for the complete pin map, resistor notes, R
   - **Encoder #2 (`D10`/`D11`):** Adjusts `fanSpeedPct` in **5% steps**, clamped `0..100` (boots at `OFF` / `0%`).
   - **Encoder #2 `SW` (`D12`):** Toggles between `OFF` (`0%`) and the last non-zero speed (defaults to `50%` if toggled on from `0%`).
   - **HID Compatibility:** Keeps all 9 USB HID buttons active (including Encoder #2 `SW` = Win #5, `CW` = Win #8, `CCW` = Win #9) unless `#define FAN_ENC_SUPPRESS_HID 1` is set at compile time (default `0`).
+  - **Host Sync (SimHub):** Once a valid `FAN:OFF` or `FAN:0..100` command arrives over USB serial, the firmware enters host-synced mode (`SER: SYNCED` on OLED) so the OLED and Blue LED (`A1`) track SimHub exclusively without local `±5%` counter drift; disconnecting serial automatically restores standalone local Encoder #2 control (`SER: STANDBY`).
   - **Flicker-Free Partial Redraw:** Runs I2C at `400 kHz` (with `Wire.setWireTimeout(3000, true)` and `0x3C` presence probe), redraws only the `FAN SPEED` value (`OFF` or `<N>%`, space-padded without `clear()`) or serial status line when changed, and caps redraw cadence to `<= ~16.7 Hz` (`60 ms`) so KY-040 quadrature polling never drops edges.
 - **Status LED Behavior:**
   - Startup performs a **250 ms** sanity blink on `A0` (Red) and `A1` (Blue), then both LEDs start **OFF**.

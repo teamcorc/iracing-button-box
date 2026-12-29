@@ -67,6 +67,7 @@ The Leonardo enumerates as a native USB HID Gamepad with **9 buttons** and **0 a
 
 The firmware runs a non-blocking line parser on USB `Serial` (`115200` baud, CR or LF terminated, case-insensitive) that accepts:
 
-- `FAN:OFF` — sets `fanSpeedPct = 0` (`OFF`), updates the OLED, and replies `FAN:OFF`.
-- `FAN:0` .. `FAN:100` — sets `fanSpeedPct` to the requested integer percentage (`0..100`), updates the OLED, and replies `FAN:OFF` (for `0`) or `FAN:<N>`.
+- `FAN:OFF` — sets `fanSpeedPct = 0` (`OFF`), updates the OLED/Blue LED, and enters host-synced mode (`SER: SYNCED`).
+- `FAN:0` .. `FAN:100` — sets `fanSpeedPct` to the requested integer percentage (`0..100`), updates the OLED/Blue LED, and enters host-synced mode (`SER: SYNCED`).
 - `FAN:?` — queries current fan state without changing it; replies `FAN:OFF` or `FAN:<N>`.
+- **Host-synced mode:** While USB serial stays connected after receiving a `FAN:*` update (e.g., from SimHub's *Custom serial devices* plugin), Encoder #2 still emits HID buttons (`B04`/`B07`/`B08`) to the host without locally fighting the host-reported value; disconnecting serial returns automatically to standalone local control (`SER: STANDBY`).

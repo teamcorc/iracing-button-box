@@ -144,7 +144,8 @@ bool blueLedOn            = false;              // Mirrors fanSpeedPct > 0
 
 bool oledValueDirty       = false;
 bool oledStatusDirty      = false;
-bool lastSerialConnected  = false;
+uint8_t lastOledSerState  = 0;                  // 0=standby, 1=connected, 2=simhub synced
+bool serialFanSynced      = false;              // True once valid FAN:* received while connected
 unsigned long lastOledRefreshMs = 0UL;
 
 constexpr uint8_t SERIAL_CMD_BUF_SIZE = 24;
@@ -153,7 +154,7 @@ uint8_t serialCmdLen      = 0;
 bool serialCmdOverflow    = false;
 
 // -----------------------------------------------------------------------------
-// Non-Blocking Serial State Helper
+// Non-Blocking Serial State Helpers
 // -----------------------------------------------------------------------------
 // IMPORTANT: On ATmega32U4 (AVR core CDC.cpp), Serial_::operator bool()
 // executes a hardcoded delay(10). Polling it in loop() caps loop() to 100 Hz,
@@ -161,6 +162,13 @@ bool serialCmdOverflow    = false;
 // reads the same USB lineState directly with zero delay.
 inline bool isSerialConnected() {
   return Serial.dtr() || Serial.rts();
+}
+
+// Guard USB CDC TX writes so a write-only host (e.g. SimHub Custom Serial
+// Device) that never reads incoming replies can never fill the 64-byte TX
+// endpoint and trigger AVR's 250 ms USB_Send() timeout.
+inline bool canWriteSerial() {
+  return isSerialConnected() && (Serial.availableForWrite() >= 24);
 }
 
 // -----------------------------------------------------------------------------
@@ -319,7 +327,7 @@ struct RotaryEncoder {
       if (emitHid) {
         enqueue(step);
       }
-      if (isSerialConnected()) {
+      if (canWriteSerial()) {
         Serial.print(label);
         Serial.println(step > 0 ? F(" -> CW") : F(" -> CCW"));
       }
@@ -383,7 +391,7 @@ constexpr uint8_t IDX_ENC_2 = 1;
 // Fan Control & Serial Protocol Helpers
 // -----------------------------------------------------------------------------
 void printFanState() {
-  if (!isSerialConnected()) {
+  if (!canWriteSerial()) {
     return;
   }
   if (fanSpeedPct == 0) {
@@ -399,14 +407,15 @@ void syncFanLed() {
   if (fanOn != blueLedOn) {
     blueLedOn = fanOn;
     digitalWrite(PIN_LED_BLUE, blueLedOn ? HIGH : LOW);
-    if (isSerialConnected()) {
+    if (canWriteSerial()) {
       Serial.println(blueLedOn ? F("BLUE LED (A1) -> ON")
                                : F("BLUE LED (A1) -> OFF"));
     }
   }
 }
 
-void setFanSpeed(uint8_t newPct) {
+// Returns true if fanSpeedPct actually changed.
+bool setFanSpeed(uint8_t newPct) {
   if (newPct > FAN_MAX_PCT) {
     newPct = FAN_MAX_PCT;
   }
@@ -417,7 +426,9 @@ void setFanSpeed(uint8_t newPct) {
     fanSpeedPct = newPct;
     oledValueDirty = true;
     syncFanLed();
+    return true;
   }
+  return false;
 }
 
 void adjustFanSpeedByStep(int8_t detentStep) {
@@ -462,7 +473,7 @@ void handleSerialCommand(char* line) {
   }
 
   if (strncmp(line, "FAN:", 4) != 0) {
-    if (isSerialConnected()) {
+    if (canWriteSerial()) {
       Serial.println(F("ERR:CMD"));
     }
     return;
@@ -475,13 +486,15 @@ void handleSerialCommand(char* line) {
   }
 
   if (strcmp(arg, "OFF") == 0) {
-    setFanSpeed(0);
-    printFanState();
+    serialFanSynced = true;
+    if (setFanSpeed(0)) {
+      printFanState();
+    }
     return;
   }
 
   if (*arg == '\0') {
-    if (isSerialConnected()) {
+    if (canWriteSerial()) {
       Serial.println(F("ERR:FAN"));
     }
     return;
@@ -490,22 +503,24 @@ void handleSerialCommand(char* line) {
   uint16_t parsed = 0;
   for (const char* p = arg; *p != '\0'; ++p) {
     if (*p < '0' || *p > '9') {
-      if (isSerialConnected()) {
+      if (canWriteSerial()) {
         Serial.println(F("ERR:FAN"));
       }
       return;
     }
     parsed = parsed * 10U + static_cast<uint16_t>(*p - '0');
     if (parsed > FAN_MAX_PCT) {
-      if (isSerialConnected()) {
+      if (canWriteSerial()) {
         Serial.println(F("ERR:FAN"));
       }
       return;
     }
   }
 
-  setFanSpeed(static_cast<uint8_t>(parsed));
-  printFanState();
+  serialFanSynced = true;
+  if (setFanSpeed(static_cast<uint8_t>(parsed))) {
+    printFanState();
+  }
 }
 
 void pollSerialCommands() {
@@ -576,10 +591,23 @@ void renderOledFanValue() {
   oled.print(buf);
 }
 
-void renderOledStatusLine(bool serialConnected) {
+uint8_t getSerialStatusCode() {
+  if (!isSerialConnected()) {
+    return 0;  // Standby (standalone local Enc #2 fan control)
+  }
+  return serialFanSynced ? 2 : 1;  // 2 = Host-synced (SimHub), 1 = Serial open
+}
+
+void renderOledStatusLine(uint8_t serState) {
   oled.set1X();
   oled.setCursor(0, 6);
-  oled.print(serialConnected ? F("SER: CONNECTED") : F("SER: STANDBY  "));
+  if (serState == 2) {
+    oled.print(F("SER: SYNCED   "));
+  } else if (serState == 1) {
+    oled.print(F("SER: CONNECTED"));
+  } else {
+    oled.print(F("SER: STANDBY  "));
+  }
 }
 
 void initOledDisplay() {
@@ -612,8 +640,8 @@ void initOledDisplay() {
 
   renderOledFanValue();
 
-  lastSerialConnected = isSerialConnected();
-  renderOledStatusLine(lastSerialConnected);
+  lastOledSerState = getSerialStatusCode();
+  renderOledStatusLine(lastOledSerState);
 
   oled.set1X();
   oled.setCursor(0, 7);
@@ -633,9 +661,9 @@ void updateOled(unsigned long nowMs) {
     return;
   }
 
-  bool serialConnected = isSerialConnected();
-  if (serialConnected != lastSerialConnected) {
-    lastSerialConnected = serialConnected;
+  uint8_t serState = getSerialStatusCode();
+  if (serState != lastOledSerState) {
+    lastOledSerState = serState;
     oledStatusDirty = true;
   }
 
@@ -651,7 +679,7 @@ void updateOled(unsigned long nowMs) {
     renderOledFanValue();
     oledValueDirty = false;
   } else if (oledStatusDirty) {
-    renderOledStatusLine(lastSerialConnected);
+    renderOledStatusLine(lastOledSerState);
     oledStatusDirty = false;
   }
 
@@ -710,7 +738,7 @@ void setup() {
   Joystick.setButton(HID_ENC2_CCW, 0);
   Joystick.sendState();
 
-  if (isSerialConnected()) {
+  if (canWriteSerial()) {
     Serial.println(F("iRacing Button Box Rev 2 Ready"));
     Serial.print(F("OLED 0x3C: "));
     Serial.println(oledPresent ? F("OK") : F("NOT DETECTED"));
@@ -721,6 +749,11 @@ void setup() {
 void loop() {
   const unsigned long nowMs = millis();
   bool hidDirty = false;
+
+  // If USB serial host disconnects, return to standalone local Enc #2 fan control.
+  if (serialFanSynced && !isSerialConnected()) {
+    serialFanSynced = false;
+  }
 
   // 1. Update direct push buttons & encoder SW pins.
   for (uint8_t i = 0; i < DIRECT_BUTTON_COUNT; ++i) {
@@ -736,7 +769,7 @@ void loop() {
         hidDirty = true;
       }
 
-      if (isSerialConnected()) {
+      if (canWriteSerial()) {
         Serial.print(buttons[i].label);
         Serial.println(buttons[i].stablePressed ? F(" PRESSED") : F(" RELEASED"));
       }
@@ -746,11 +779,11 @@ void loop() {
         if (i == IDX_ENC1_SW) {
           redLedLatched = !redLedLatched;
           digitalWrite(PIN_LED_RED, redLedLatched ? HIGH : LOW);
-          if (isSerialConnected()) {
+          if (canWriteSerial()) {
             Serial.println(redLedLatched ? F("RED LED (A0) -> ON")
                                          : F("RED LED (A0) -> OFF"));
           }
-        } else if (i == IDX_ENC2_SW) {
+        } else if (i == IDX_ENC2_SW && !serialFanSynced) {
           toggleFanPower();
         }
       }
@@ -775,7 +808,7 @@ void loop() {
       hidDirty = true;
     }
 
-    if (i == IDX_ENC_2 && detentStep != 0) {
+    if (i == IDX_ENC_2 && detentStep != 0 && !serialFanSynced) {
       adjustFanSpeedByStep(detentStep);
     }
   }
