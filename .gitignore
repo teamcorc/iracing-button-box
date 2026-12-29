@@ -1,0 +1,34 @@
+# Arduino / AVR build caches and outputs
+build/
+*.elf
+*.hex
+*.eep
+*.bin
+*.o
+*.a
+*.d
+*.map
+*.lst
+*.sym
+*.ino.cpp
+*.with_bootloader.hex
+
+# Temporary and log files
+*.tmp
+*.bak
+*.swp
+*.swo
+*.log
+
+# Local secrets and machine-specific overrides
+.env
+.env.*
+*.local
+secrets.h
+
+# Editor and OS files
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
