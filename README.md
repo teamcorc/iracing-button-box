@@ -20,10 +20,10 @@ See [docs/pinout.md](docs/pinout.md) for the complete pin map, resistor notes, R
   - **Encoder #2 `SW` (`D12`):** Toggles between `OFF` (`0%`) and the last non-zero speed (defaults to `50%` if toggled on from `0%`).
   - **HID Compatibility:** Keeps all 9 USB HID buttons active (including Encoder #2 `SW` = Win #5, `CW` = Win #8, `CCW` = Win #9) unless `#define FAN_ENC_SUPPRESS_HID 1` is set at compile time (default `0`).
   - **Flicker-Free Partial Redraw:** Runs I2C at `400 kHz` (with `Wire.setWireTimeout(3000, true)` and `0x3C` presence probe), redraws only the `FAN SPEED` value (`OFF` or `<N>%`, space-padded without `clear()`) or serial status line when changed, and caps redraw cadence to `<= ~16.7 Hz` (`60 ms`) so KY-040 quadrature polling never drops edges.
-- **Latched LED Toggles:**
+- **Status LED Behavior:**
   - Startup performs a **250 ms** sanity blink on `A0` (Red) and `A1` (Blue), then both LEDs start **OFF**.
-  - **Encoder #1 `SW` (`D9`):** Debounced press edge toggles `redLedLatched` (`A0`) ON/OFF while still sending momentary USB HID Button 4.
-  - **Encoder #2 `SW` (`D12`):** Debounced press edge toggles `blueLedLatched` (`A1`) ON/OFF alongside toggling fan speed `OFF` ↔ last non-zero (and momentary USB HID Button 5 when `FAN_ENC_SUPPRESS_HID = 0`).
+  - **LED 1 / Red (`A0`):** Toggled ON/OFF on each debounced press edge of **Encoder #1 `SW` (`D9`)** (while still sending momentary USB HID Button 4).
+  - **LED 2 / Blue (`A1`):** Illuminates whenever `fanSpeedPct > 0` (via Encoder #2 rotation, Encoder #2 `SW` unmute, or serial `FAN:1..100`) and turns **OFF** whenever fan speed reaches `0%` (`OFF` on OLED — via Encoder #2 `SW` mute, rotating down to `0%`, or serial `FAN:OFF`/`FAN:0`).
   - **Buttons 1 & 2 (`D4`, `D5`):** Pure momentary USB HID Buttons 1 & 2.
 
 ## Repository Structure

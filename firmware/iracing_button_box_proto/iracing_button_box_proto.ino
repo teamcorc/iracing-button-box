@@ -14,10 +14,10 @@
  *   D9  -> KY-040 Encoder #1 SW    (INPUT_PULLUP; HID #4 + toggles Red LED A0)
  *   D10 -> KY-040 Encoder #2 CLK   (INPUT_PULLUP; Fan Speed +/-5% + HID #8/#9)
  *   D11 -> KY-040 Encoder #2 DT    (INPUT_PULLUP; Fan Speed +/-5% + HID #8/#9)
- *   D12 -> KY-040 Encoder #2 SW    (INPUT_PULLUP; Fan ON/OFF + toggles Blue LED A1 + HID #5)
+ *   D12 -> KY-040 Encoder #2 SW    (INPUT_PULLUP; Fan mute/unmute toggle + HID #5)
  *   D13 -> RESERVED (PIN_FAN_PWM_RESERVED) for future fan driver PWM output
- *   A0  -> 5mm Red LED Anode       (Cathode -> 220/330 ohm resistor -> GND)
- *   A1  -> 5mm Blue LED Anode      (Cathode -> 220/330 ohm resistor -> GND)
+ *   A0  -> 5mm Red LED Anode       (Cathode -> 220/330 ohm resistor -> GND; ENC1_SW latch)
+ *   A1  -> 5mm Blue LED Anode      (Cathode -> 220/330 ohm resistor -> GND; ON when fan > 0%)
  *
  * Wiring Notes:
  *   - Internal INPUT_PULLUP is enabled on all push buttons and encoder SW pins,
@@ -31,7 +31,7 @@
  *   1 (Win #2): 7mm Push Button #2 (D5)    - Momentary
  *   2 (Win #3): 12mm Push Button   (D6)    - Momentary (deferred hardware)
  *   3 (Win #4): Encoder #1 SW      (D9)    - Momentary (+ latches Red LED A0)
- *   4 (Win #5): Encoder #2 SW      (D12)   - Momentary (+ fan toggle + latches Blue LED A1)*
+ *   4 (Win #5): Encoder #2 SW      (D12)   - Momentary (+ fan mute/unmute; Blue LED A1 tracks fan > 0%)*
  *   5 (Win #6): Encoder #1 CW      (D7/8)  - 50 ms pulse per detent
  *   6 (Win #7): Encoder #1 CCW     (D7/8)  - 50 ms pulse per detent
  *   7 (Win #8): Encoder #2 CW      (D10/11)- 50 ms pulse per detent (+ fan +5%)*
@@ -140,7 +140,7 @@ Joystick_ Joystick(
 uint8_t fanSpeedPct       = FAN_MIN_PCT;        // Boots OFF (0%)
 uint8_t lastNonZeroFanPct = FAN_DEFAULT_ON_PCT; // Restored if toggled ON from 0%
 bool redLedLatched        = false;
-bool blueLedLatched       = false;
+bool blueLedOn            = false;              // Mirrors fanSpeedPct > 0
 
 bool oledValueDirty       = false;
 bool oledStatusDirty      = false;
@@ -394,6 +394,18 @@ void printFanState() {
   }
 }
 
+void syncFanLed() {
+  bool fanOn = (fanSpeedPct > 0);
+  if (fanOn != blueLedOn) {
+    blueLedOn = fanOn;
+    digitalWrite(PIN_LED_BLUE, blueLedOn ? HIGH : LOW);
+    if (isSerialConnected()) {
+      Serial.println(blueLedOn ? F("BLUE LED (A1) -> ON")
+                               : F("BLUE LED (A1) -> OFF"));
+    }
+  }
+}
+
 void setFanSpeed(uint8_t newPct) {
   if (newPct > FAN_MAX_PCT) {
     newPct = FAN_MAX_PCT;
@@ -404,6 +416,7 @@ void setFanSpeed(uint8_t newPct) {
   if (newPct != fanSpeedPct) {
     fanSpeedPct = newPct;
     oledValueDirty = true;
+    syncFanLed();
   }
 }
 
@@ -661,7 +674,7 @@ void setup() {
   digitalWrite(PIN_LED_RED, LOW);
   digitalWrite(PIN_LED_BLUE, LOW);
   redLedLatched = false;
-  blueLedLatched = false;
+  blueLedOn = false;
 
   // Direct momentary push buttons & encoder shaft switches (all INPUT_PULLUP).
   buttons[IDX_BTN_1].begin(PIN_BTN_7MM_1, HID_BTN_1,   "BTN1 (D4)");
@@ -728,7 +741,7 @@ void loop() {
         Serial.println(buttons[i].stablePressed ? F(" PRESSED") : F(" RELEASED"));
       }
 
-      // Handle debounced press-edge actions (encoder SW LED latches & fan toggle).
+      // Handle debounced press-edge actions (ENC1_SW Red LED latch & ENC2_SW fan mute/unmute).
       if (buttons[i].stablePressed) {
         if (i == IDX_ENC1_SW) {
           redLedLatched = !redLedLatched;
@@ -738,12 +751,6 @@ void loop() {
                                          : F("RED LED (A0) -> OFF"));
           }
         } else if (i == IDX_ENC2_SW) {
-          blueLedLatched = !blueLedLatched;
-          digitalWrite(PIN_LED_BLUE, blueLedLatched ? HIGH : LOW);
-          if (isSerialConnected()) {
-            Serial.println(blueLedLatched ? F("BLUE LED (A1) -> ON")
-                                          : F("BLUE LED (A1) -> OFF"));
-          }
           toggleFanPower();
         }
       }
