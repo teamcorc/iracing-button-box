@@ -1,52 +1,70 @@
 /*
- * iRacing USB HID Button Box — Baseline Prototype Firmware
+ * iRacing USB HID Button Box — Rev 2 Firmware
  * Board:   Siyeenove Leonardo R3 (ATmega32U4, arduino:avr:leonardo)
  * Carrier: ElectroCookie Solderable Breadboard
  *
  * Pin Map:
- *   D2  -> OLED SDA (0.96" SSD1306, 128x64, I2C 0x3C)
- *   D3  -> OLED SCL
- *   D4  -> 7mm Momentary Button #1 (INPUT_PULLUP, other leg to GND)
- *   D5  -> 7mm Momentary Button #2 (INPUT_PULLUP, other leg to GND)
- *   D6  -> 12mm Momentary Button   (INPUT_PULLUP, other leg to GND)
+ *   D2  -> OLED SDA (0.96" SSD1306, 128x64, I2C 0x3C, 400 kHz)
+ *   D3  -> OLED SCL (module has onboard 662K 3.3V regulator, powered from 5V rail)
+ *   D4  -> 7mm Momentary Button #1 (INPUT_PULLUP; HID #1 + toggles Red LED A0)
+ *   D5  -> 7mm Momentary Button #2 (INPUT_PULLUP; HID #2 + toggles Blue LED A1)
+ *   D6  -> 12mm Momentary Button   (INPUT_PULLUP; HID #3, deferred on Rev 2 build)
  *   D7  -> KY-040 Encoder #1 CLK   (INPUT_PULLUP)
  *   D8  -> KY-040 Encoder #1 DT    (INPUT_PULLUP)
  *   D9  -> KY-040 Encoder #1 SW    (INPUT_PULLUP, closes to GND)
- *   D10 -> KY-040 Encoder #2 CLK   (INPUT_PULLUP)
- *   D11 -> KY-040 Encoder #2 DT    (INPUT_PULLUP)
- *   D12 -> KY-040 Encoder #2 SW    (INPUT_PULLUP, closes to GND)
- *   A0  -> 5mm LED #1 Anode        (Cathode -> 220/330 ohm resistor -> GND)
- *   A1  -> 5mm LED #2 Anode        (Cathode -> 220/330 ohm resistor -> GND)
+ *   D10 -> KY-040 Encoder #2 CLK   (INPUT_PULLUP; Fan Speed +/-5% + HID #8/#9)
+ *   D11 -> KY-040 Encoder #2 DT    (INPUT_PULLUP; Fan Speed +/-5% + HID #8/#9)
+ *   D12 -> KY-040 Encoder #2 SW    (INPUT_PULLUP; Fan ON/OFF toggle + HID #5)
+ *   D13 -> RESERVED (PIN_FAN_PWM_RESERVED) for future fan driver PWM output
+ *   A0  -> 5mm Red LED Anode       (Cathode -> 220/330 ohm resistor -> GND)
+ *   A1  -> 5mm Blue LED Anode      (Cathode -> 220/330 ohm resistor -> GND)
  *
  * Wiring Notes:
  *   - Internal INPUT_PULLUP is enabled on all push buttons and encoder SW pins,
  *     so NO external 10k ohm pull-up resistors are needed.
+ *   - OLED VCC connects to the shared 5V rail (onboard 662K 3.3V LDO).
  *   - Use 220 ohm series resistors on LEDs (or 330 ohm for extra-bright
  *     red/yellow/orange LEDs).
  *
  * USB HID Virtual Button Map (9 buttons, 0 axes, 0 hats):
- *   0 (Win #1): 7mm Push Button #1 (D4)   - Momentary
- *   1 (Win #2): 7mm Push Button #2 (D5)   - Momentary
- *   2 (Win #3): 12mm Push Button   (D6)   - Momentary
- *   3 (Win #4): Encoder #1 SW      (D9)   - Momentary
- *   4 (Win #5): Encoder #2 SW      (D12)  - Momentary
- *   5 (Win #6): Encoder #1 CW      (D7/8) - 50 ms pulse per detent
- *   6 (Win #7): Encoder #1 CCW     (D7/8) - 50 ms pulse per detent
- *   7 (Win #8): Encoder #2 CW      (D10/11) - 50 ms pulse per detent
- *   8 (Win #9): Encoder #2 CCW     (D10/11) - 50 ms pulse per detent
+ *   0 (Win #1): 7mm Push Button #1 (D4)    - Momentary (+ latches Red LED A0)
+ *   1 (Win #2): 7mm Push Button #2 (D5)    - Momentary (+ latches Blue LED A1)
+ *   2 (Win #3): 12mm Push Button   (D6)    - Momentary (deferred hardware)
+ *   3 (Win #4): Encoder #1 SW      (D9)    - Momentary
+ *   4 (Win #5): Encoder #2 SW      (D12)   - Momentary (+ toggles fan ON/OFF)*
+ *   5 (Win #6): Encoder #1 CW      (D7/8)  - 50 ms pulse per detent
+ *   6 (Win #7): Encoder #1 CCW     (D7/8)  - 50 ms pulse per detent
+ *   7 (Win #8): Encoder #2 CW      (D10/11)- 50 ms pulse per detent (+ fan +5%)*
+ *   8 (Win #9): Encoder #2 CCW     (D10/11)- 50 ms pulse per detent (+ fan -5%)*
+ *   * Set FAN_ENC_SUPPRESS_HID to 1 to suppress HID output for Encoder #2.
+ *
+ * Serial Command Protocol (115200 baud, newline/CR terminated, non-blocking):
+ *   FAN:OFF       -> Set fan speed to 0% (OFF)
+ *   FAN:0..100    -> Set fan speed to 0..100%
+ *   FAN:?         -> Query current fan state (replies FAN:OFF or FAN:<N>)
  */
 
 #include <Wire.h>
 #include <SSD1306Ascii.h>
 #include <SSD1306AsciiWire.h>
 #include <Joystick.h>
+#include <string.h>
+
+// -----------------------------------------------------------------------------
+// Compile-Time Feature Flags
+// -----------------------------------------------------------------------------
+// Default 0 keeps Encoder #2 USB HID buttons active (SW=5, CW=8, CCW=9).
+// Set to 1 to use Encoder #2 exclusively for local fan speed control.
+#ifndef FAN_ENC_SUPPRESS_HID
+#define FAN_ENC_SUPPRESS_HID 0
+#endif
 
 // -----------------------------------------------------------------------------
 // Pin Definitions
 // -----------------------------------------------------------------------------
 constexpr uint8_t PIN_BTN_7MM_1 = 4;
 constexpr uint8_t PIN_BTN_7MM_2 = 5;
-constexpr uint8_t PIN_BTN_12MM  = 6;
+constexpr uint8_t PIN_BTN_12MM  = 6;  // Deferred on Rev 2 build; INPUT_PULLUP keeps idle HIGH
 
 constexpr uint8_t PIN_ENC1_CLK  = 7;
 constexpr uint8_t PIN_ENC1_DT   = 8;
@@ -56,13 +74,22 @@ constexpr uint8_t PIN_ENC2_CLK  = 10;
 constexpr uint8_t PIN_ENC2_DT   = 11;
 constexpr uint8_t PIN_ENC2_SW   = 12;
 
-constexpr uint8_t PIN_LED_1     = A0;
-constexpr uint8_t PIN_LED_2     = A1;
+constexpr uint8_t PIN_FAN_PWM_RESERVED = 13;  // Reserved for future fan PWM driver
+
+constexpr uint8_t PIN_LED_RED   = A0;
+constexpr uint8_t PIN_LED_BLUE  = A1;
 
 // -----------------------------------------------------------------------------
-// OLED Configuration
+// OLED & Fan Configuration
 // -----------------------------------------------------------------------------
-constexpr uint8_t OLED_I2C_ADDR = 0x3C;
+constexpr uint8_t  OLED_I2C_ADDR       = 0x3C;
+constexpr uint32_t OLED_I2C_CLOCK_HZ   = 400000UL;
+constexpr unsigned long OLED_MIN_REFRESH_MS = 60UL;  // <= ~16.7 Hz max refresh
+
+constexpr uint8_t FAN_MIN_PCT          = 0;
+constexpr uint8_t FAN_MAX_PCT          = 100;
+constexpr uint8_t FAN_STEP_PCT         = 5;
+constexpr uint8_t FAN_DEFAULT_ON_PCT   = 50;
 
 // -----------------------------------------------------------------------------
 // Timing & Encoder Tuning
@@ -94,7 +121,7 @@ constexpr uint8_t HID_ENC2_CW    = 7;
 constexpr uint8_t HID_ENC2_CCW   = 8;
 
 // -----------------------------------------------------------------------------
-// Global Peripheral Instances
+// Global Peripheral Instances & Rev 2 State
 // -----------------------------------------------------------------------------
 SSD1306AsciiWire oled;
 bool oledPresent = false;
@@ -109,6 +136,21 @@ Joystick_ Joystick(
   false, false,               // Rudder, Throttle
   false, false, false         // Accelerator, Brake, Steering
 );
+
+uint8_t fanSpeedPct       = FAN_MIN_PCT;        // Boots OFF (0%)
+uint8_t lastNonZeroFanPct = FAN_DEFAULT_ON_PCT; // Restored if toggled ON from 0%
+bool redLedLatched        = false;
+bool blueLedLatched       = false;
+
+bool oledValueDirty       = false;
+bool oledStatusDirty      = false;
+bool lastSerialConnected  = false;
+unsigned long lastOledRefreshMs = 0UL;
+
+constexpr uint8_t SERIAL_CMD_BUF_SIZE = 24;
+char serialCmdBuf[SERIAL_CMD_BUF_SIZE];
+uint8_t serialCmdLen      = 0;
+bool serialCmdOverflow    = false;
 
 // -----------------------------------------------------------------------------
 // Debounced Momentary Button (INPUT_PULLUP, active LOW)
@@ -255,15 +297,27 @@ struct RotaryEncoder {
   }
 
   // Updates encoder polling and pulse state machine.
+  // Outputs detentStepOut (+1 CW, -1 CCW, 0 none) and HID button states.
   // Returns true if HID button state changed.
-  bool update(unsigned long nowMs, bool& hidCwOut, bool& hidCcwOut) {
+  bool update(unsigned long nowMs, bool emitHid,
+              int8_t& detentStepOut, bool& hidCwOut, bool& hidCcwOut) {
     int8_t step = pollDetent();
+    detentStepOut = step;
+
     if (step != 0) {
-      enqueue(step);
+      if (emitHid) {
+        enqueue(step);
+      }
       if (Serial) {
         Serial.print(label);
         Serial.println(step > 0 ? F(" -> CW") : F(" -> CCW"));
       }
+    }
+
+    if (!emitHid) {
+      hidCwOut = false;
+      hidCcwOut = false;
+      return false;
     }
 
     bool hidChanged = false;
@@ -294,10 +348,6 @@ struct RotaryEncoder {
     hidCcwOut = (activeDir < 0);
     return hidChanged;
   }
-
-  bool isPulsing() const {
-    return activeDir != 0;
-  }
 };
 
 // -----------------------------------------------------------------------------
@@ -306,19 +356,215 @@ struct RotaryEncoder {
 constexpr uint8_t DIRECT_BUTTON_COUNT = 5;
 DebouncedButton buttons[DIRECT_BUTTON_COUNT];
 
+constexpr uint8_t IDX_BTN_1    = 0;
+constexpr uint8_t IDX_BTN_2    = 1;
+constexpr uint8_t IDX_BTN_3    = 2;
+constexpr uint8_t IDX_ENC1_SW  = 3;
+constexpr uint8_t IDX_ENC2_SW  = 4;
+
 constexpr uint8_t ENCODER_COUNT = 2;
 RotaryEncoder encoders[ENCODER_COUNT];
 
+constexpr uint8_t IDX_ENC_1 = 0;
+constexpr uint8_t IDX_ENC_2 = 1;
+
 // -----------------------------------------------------------------------------
-// OLED Helper
+// Fan Control & Serial Protocol Helpers
 // -----------------------------------------------------------------------------
-void initOledStaticDisplay() {
+void printFanState() {
+  if (!Serial) {
+    return;
+  }
+  if (fanSpeedPct == 0) {
+    Serial.println(F("FAN:OFF"));
+  } else {
+    Serial.print(F("FAN:"));
+    Serial.println(fanSpeedPct);
+  }
+}
+
+void setFanSpeed(uint8_t newPct) {
+  if (newPct > FAN_MAX_PCT) {
+    newPct = FAN_MAX_PCT;
+  }
+  if (newPct > 0) {
+    lastNonZeroFanPct = newPct;
+  }
+  if (newPct != fanSpeedPct) {
+    fanSpeedPct = newPct;
+    oledValueDirty = true;
+  }
+}
+
+void adjustFanSpeedByStep(int8_t detentStep) {
+  int16_t candidate = static_cast<int16_t>(fanSpeedPct) +
+                      static_cast<int16_t>(detentStep) * static_cast<int16_t>(FAN_STEP_PCT);
+  if (candidate < static_cast<int16_t>(FAN_MIN_PCT)) {
+    candidate = static_cast<int16_t>(FAN_MIN_PCT);
+  } else if (candidate > static_cast<int16_t>(FAN_MAX_PCT)) {
+    candidate = static_cast<int16_t>(FAN_MAX_PCT);
+  }
+  setFanSpeed(static_cast<uint8_t>(candidate));
+  printFanState();
+}
+
+void toggleFanPower() {
+  if (fanSpeedPct == 0) {
+    setFanSpeed(lastNonZeroFanPct > 0 ? lastNonZeroFanPct : FAN_DEFAULT_ON_PCT);
+  } else {
+    lastNonZeroFanPct = fanSpeedPct;
+    setFanSpeed(0);
+  }
+  printFanState();
+}
+
+void handleSerialCommand(char* line) {
+  while (*line == ' ' || *line == '\t') {
+    ++line;
+  }
+
+  size_t len = strlen(line);
+  while (len > 0 && (line[len - 1] == ' ' || line[len - 1] == '\t')) {
+    line[--len] = '\0';
+  }
+  if (len == 0) {
+    return;
+  }
+
+  for (size_t i = 0; i < len; ++i) {
+    if (line[i] >= 'a' && line[i] <= 'z') {
+      line[i] = static_cast<char>(line[i] - ('a' - 'A'));
+    }
+  }
+
+  if (strncmp(line, "FAN:", 4) != 0) {
+    if (Serial) {
+      Serial.println(F("ERR:CMD"));
+    }
+    return;
+  }
+
+  const char* arg = line + 4;
+  if (strcmp(arg, "?") == 0) {
+    printFanState();
+    return;
+  }
+
+  if (strcmp(arg, "OFF") == 0) {
+    setFanSpeed(0);
+    printFanState();
+    return;
+  }
+
+  if (*arg == '\0') {
+    if (Serial) {
+      Serial.println(F("ERR:FAN"));
+    }
+    return;
+  }
+
+  uint16_t parsed = 0;
+  for (const char* p = arg; *p != '\0'; ++p) {
+    if (*p < '0' || *p > '9') {
+      if (Serial) {
+        Serial.println(F("ERR:FAN"));
+      }
+      return;
+    }
+    parsed = parsed * 10U + static_cast<uint16_t>(*p - '0');
+    if (parsed > FAN_MAX_PCT) {
+      if (Serial) {
+        Serial.println(F("ERR:FAN"));
+      }
+      return;
+    }
+  }
+
+  setFanSpeed(static_cast<uint8_t>(parsed));
+  printFanState();
+}
+
+void pollSerialCommands() {
+  // Process at most 1 byte per loop() iteration so quadrature polling stays responsive.
+  if (Serial.available() <= 0) {
+    return;
+  }
+
+  int raw = Serial.read();
+  if (raw < 0) {
+    return;
+  }
+  char c = static_cast<char>(raw);
+
+  if (c == '\r' || c == '\n') {
+    if (!serialCmdOverflow && serialCmdLen > 0) {
+      serialCmdBuf[serialCmdLen] = '\0';
+      handleSerialCommand(serialCmdBuf);
+    }
+    serialCmdLen = 0;
+    serialCmdOverflow = false;
+    return;
+  }
+
+  if (serialCmdOverflow) {
+    return;
+  }
+
+  if (serialCmdLen < (SERIAL_CMD_BUF_SIZE - 1)) {
+    serialCmdBuf[serialCmdLen++] = c;
+  } else {
+    serialCmdOverflow = true;
+  }
+}
+
+// -----------------------------------------------------------------------------
+// OLED Helpers (Partial Space-Padded Redraw, Rate-Limited, 400 kHz I2C)
+// -----------------------------------------------------------------------------
+void renderOledFanValue() {
+  // 2X Adafruit5x7 is 12 px/char. Always write 4 chars ("OFF ", "5%  ",
+  // "50% ", "100%") to wipe prior characters in place without oled.clear().
+  char buf[5];
+  if (fanSpeedPct == 0) {
+    buf[0] = 'O';
+    buf[1] = 'F';
+    buf[2] = 'F';
+    buf[3] = ' ';
+  } else if (fanSpeedPct < 10) {
+    buf[0] = static_cast<char>('0' + fanSpeedPct);
+    buf[1] = '%';
+    buf[2] = ' ';
+    buf[3] = ' ';
+  } else if (fanSpeedPct < 100) {
+    buf[0] = static_cast<char>('0' + (fanSpeedPct / 10));
+    buf[1] = static_cast<char>('0' + (fanSpeedPct % 10));
+    buf[2] = '%';
+    buf[3] = ' ';
+  } else {
+    buf[0] = '1';
+    buf[1] = '0';
+    buf[2] = '0';
+    buf[3] = '%';
+  }
+  buf[4] = '\0';
+
+  oled.set2X();
+  oled.setCursor(0, 3);
+  oled.print(buf);
+}
+
+void renderOledStatusLine(bool serialConnected) {
+  oled.set1X();
+  oled.setCursor(0, 6);
+  oled.print(serialConnected ? F("SER: CONNECTED") : F("SER: STANDBY  "));
+}
+
+void initOledDisplay() {
   Wire.begin();
 #if defined(WIRE_HAS_TIMEOUT)
   // Guard against I2C lockup if OLED is disconnected during bench testing.
   Wire.setWireTimeout(3000, true);
 #endif
-  Wire.setClock(100000UL);
+  Wire.setClock(OLED_I2C_CLOCK_HZ);
 
   Wire.beginTransmission(OLED_I2C_ADDR);
   oledPresent = (Wire.endTransmission() == 0);
@@ -331,7 +577,7 @@ void initOledStaticDisplay() {
   oled.setFont(Adafruit5x7);
   oled.clear();
 
-  // Static placeholder screen (fits comfortably inside 128x64):
+  // Static frame drawn once at boot:
   // Adafruit5x7 is 6 px/char at 1X (21 chars/line) and 12 px/char at 2X.
   oled.set1X();
   oled.setCursor(0, 0);
@@ -340,56 +586,99 @@ void initOledStaticDisplay() {
   oled.setCursor(0, 1);
   oled.print(F("---------------------"));
 
-  oled.set2X();
-  oled.setCursor(0, 3);
-  oled.print(F("75%"));
+  renderOledFanValue();
+
+  lastSerialConnected = static_cast<bool>(Serial);
+  renderOledStatusLine(lastSerialConnected);
 
   oled.set1X();
-  oled.setCursor(0, 6);
-  oled.print(F("STATIC: 75%"));
-
   oled.setCursor(0, 7);
+#if FAN_ENC_SUPPRESS_HID
+  oled.print(F("HID: 6 BTN + FAN"));
+#else
   oled.print(F("HID: 9 BTN READY"));
+#endif
+
+  oledValueDirty = false;
+  oledStatusDirty = false;
+  lastOledRefreshMs = millis();
+}
+
+void updateOled(unsigned long nowMs) {
+  if (!oledPresent) {
+    return;
+  }
+
+  bool serialConnected = static_cast<bool>(Serial);
+  if (serialConnected != lastSerialConnected) {
+    lastSerialConnected = serialConnected;
+    oledStatusDirty = true;
+  }
+
+  if (!oledValueDirty && !oledStatusDirty) {
+    return;
+  }
+
+  if ((nowMs - lastOledRefreshMs) < OLED_MIN_REFRESH_MS) {
+    return;
+  }
+
+  if (oledValueDirty) {
+    renderOledFanValue();
+    oledValueDirty = false;
+  } else if (oledStatusDirty) {
+    renderOledStatusLine(lastSerialConnected);
+    oledStatusDirty = false;
+  }
+
+  lastOledRefreshMs = nowMs;
 }
 
 // -----------------------------------------------------------------------------
 // Arduino Lifecycle
 // -----------------------------------------------------------------------------
 void setup() {
-  // Non-blocking serial init for optional bench debugging.
+  // Non-blocking serial init for optional bench debugging & FAN:* commands.
   Serial.begin(SERIAL_BAUD);
 
-  // LEDs: startup blink sanity check, then LED 1 solid ON (ready), LED 2 activity.
-  pinMode(PIN_LED_1, OUTPUT);
-  pinMode(PIN_LED_2, OUTPUT);
-  digitalWrite(PIN_LED_1, HIGH);
-  digitalWrite(PIN_LED_2, HIGH);
+  // LEDs: 250 ms startup sanity blink on A0 (Red) and A1 (Blue), then both OFF.
+  pinMode(PIN_LED_RED, OUTPUT);
+  pinMode(PIN_LED_BLUE, OUTPUT);
+  digitalWrite(PIN_LED_RED, HIGH);
+  digitalWrite(PIN_LED_BLUE, HIGH);
   delay(STARTUP_BLINK_MS);
-  digitalWrite(PIN_LED_1, LOW);
-  digitalWrite(PIN_LED_2, LOW);
-  delay(150);
-  digitalWrite(PIN_LED_1, HIGH);
+  digitalWrite(PIN_LED_RED, LOW);
+  digitalWrite(PIN_LED_BLUE, LOW);
+  redLedLatched = false;
+  blueLedLatched = false;
 
   // Direct momentary push buttons & encoder shaft switches (all INPUT_PULLUP).
-  buttons[0].begin(PIN_BTN_7MM_1, HID_BTN_1,   "BTN1 (D4)");
-  buttons[1].begin(PIN_BTN_7MM_2, HID_BTN_2,   "BTN2 (D5)");
-  buttons[2].begin(PIN_BTN_12MM,  HID_BTN_3,   "BTN3 (D6)");
-  buttons[3].begin(PIN_ENC1_SW,   HID_ENC1_SW, "ENC1_SW (D9)");
-  buttons[4].begin(PIN_ENC2_SW,   HID_ENC2_SW, "ENC2_SW (D12)");
+  buttons[IDX_BTN_1].begin(PIN_BTN_7MM_1, HID_BTN_1,   "BTN1 (D4)");
+  buttons[IDX_BTN_2].begin(PIN_BTN_7MM_2, HID_BTN_2,   "BTN2 (D5)");
+  buttons[IDX_BTN_3].begin(PIN_BTN_12MM,  HID_BTN_3,   "BTN3 (D6)");
+  buttons[IDX_ENC1_SW].begin(PIN_ENC1_SW, HID_ENC1_SW, "ENC1_SW (D9)");
+  buttons[IDX_ENC2_SW].begin(PIN_ENC2_SW, HID_ENC2_SW, "ENC2_SW (D12)");
 
   // Rotary encoders.
-  encoders[0].begin(PIN_ENC1_CLK, PIN_ENC1_DT, HID_ENC1_CW, HID_ENC1_CCW,
-                    ENC1_DIRECTION, "ENC1 (D7/D8)");
-  encoders[1].begin(PIN_ENC2_CLK, PIN_ENC2_DT, HID_ENC2_CW, HID_ENC2_CCW,
-                    ENC2_DIRECTION, "ENC2 (D10/D11)");
+  encoders[IDX_ENC_1].begin(PIN_ENC1_CLK, PIN_ENC1_DT, HID_ENC1_CW, HID_ENC1_CCW,
+                            ENC1_DIRECTION, "ENC1 (D7/D8)");
+  encoders[IDX_ENC_2].begin(PIN_ENC2_CLK, PIN_ENC2_DT, HID_ENC2_CW, HID_ENC2_CCW,
+                            ENC2_DIRECTION, "ENC2 (D10/D11)");
 
-  // OLED static display at 0x3C.
-  initOledStaticDisplay();
+  // Initialize OLED at 0x3C (boots showing OFF).
+  initOledDisplay();
 
   // Start USB HID gamepad with manual sendState() on dirty updates.
   Joystick.begin(false);
   for (uint8_t i = 0; i < DIRECT_BUTTON_COUNT; ++i) {
-    Joystick.setButton(buttons[i].hidIndex, buttons[i].stablePressed ? 1 : 0);
+    bool emitHid = true;
+#if FAN_ENC_SUPPRESS_HID
+    if (i == IDX_ENC2_SW) {
+      emitHid = false;
+    }
+#endif
+    Joystick.setButton(buttons[i].hidIndex,
+                       (emitHid && buttons[i].stablePressed) ? 1 : 0);
   }
   Joystick.setButton(HID_ENC1_CW, 0);
   Joystick.setButton(HID_ENC1_CCW, 0);
@@ -398,44 +687,79 @@ void setup() {
   Joystick.sendState();
 
   if (Serial) {
-    Serial.println(F("iRacing Button Box Proto Ready"));
+    Serial.println(F("iRacing Button Box Rev 2 Ready"));
     Serial.print(F("OLED 0x3C: "));
     Serial.println(oledPresent ? F("OK") : F("NOT DETECTED"));
+    printFanState();
   }
 }
 
 void loop() {
   const unsigned long nowMs = millis();
   bool hidDirty = false;
-  bool anyActivity = false;
 
   // 1. Update direct push buttons & encoder SW pins.
   for (uint8_t i = 0; i < DIRECT_BUTTON_COUNT; ++i) {
     if (buttons[i].update(nowMs)) {
-      Joystick.setButton(buttons[i].hidIndex, buttons[i].stablePressed ? 1 : 0);
-      hidDirty = true;
+      bool emitHid = true;
+#if FAN_ENC_SUPPRESS_HID
+      if (i == IDX_ENC2_SW) {
+        emitHid = false;
+      }
+#endif
+      if (emitHid) {
+        Joystick.setButton(buttons[i].hidIndex, buttons[i].stablePressed ? 1 : 0);
+        hidDirty = true;
+      }
 
       if (Serial) {
         Serial.print(buttons[i].label);
         Serial.println(buttons[i].stablePressed ? F(" PRESSED") : F(" RELEASED"));
       }
-    }
-    if (buttons[i].stablePressed) {
-      anyActivity = true;
+
+      // Handle debounced press-edge actions (latched LEDs & fan power toggle).
+      if (buttons[i].stablePressed) {
+        if (i == IDX_BTN_1) {
+          redLedLatched = !redLedLatched;
+          digitalWrite(PIN_LED_RED, redLedLatched ? HIGH : LOW);
+          if (Serial) {
+            Serial.println(redLedLatched ? F("RED LED (A0) -> ON")
+                                         : F("RED LED (A0) -> OFF"));
+          }
+        } else if (i == IDX_BTN_2) {
+          blueLedLatched = !blueLedLatched;
+          digitalWrite(PIN_LED_BLUE, blueLedLatched ? HIGH : LOW);
+          if (Serial) {
+            Serial.println(blueLedLatched ? F("BLUE LED (A1) -> ON")
+                                          : F("BLUE LED (A1) -> OFF"));
+          }
+        } else if (i == IDX_ENC2_SW) {
+          toggleFanPower();
+        }
+      }
     }
   }
 
-  // 2. Update KY-040 rotary encoders and momentary HID pulse outputs.
+  // 2. Update KY-040 rotary encoders (quadrature polling + HID pulse outputs).
   for (uint8_t i = 0; i < ENCODER_COUNT; ++i) {
+    bool emitHid = true;
+#if FAN_ENC_SUPPRESS_HID
+    if (i == IDX_ENC_2) {
+      emitHid = false;
+    }
+#endif
+    int8_t detentStep = 0;
     bool cwActive = false;
     bool ccwActive = false;
-    if (encoders[i].update(nowMs, cwActive, ccwActive)) {
+
+    if (encoders[i].update(nowMs, emitHid, detentStep, cwActive, ccwActive)) {
       Joystick.setButton(encoders[i].cwHidIndex, cwActive ? 1 : 0);
       Joystick.setButton(encoders[i].ccwHidIndex, ccwActive ? 1 : 0);
       hidDirty = true;
     }
-    if (encoders[i].isPulsing()) {
-      anyActivity = true;
+
+    if (i == IDX_ENC_2 && detentStep != 0) {
+      adjustFanSpeedByStep(detentStep);
     }
   }
 
@@ -444,6 +768,9 @@ void loop() {
     Joystick.sendState();
   }
 
-  // 4. Mirror live button/encoder activity on LED 2 (A1); LED 1 (A0) stays solid ON.
-  digitalWrite(PIN_LED_2, anyActivity ? HIGH : LOW);
+  // 4. Optional non-blocking Serial command parser (FAN:OFF, FAN:0..100, FAN:?).
+  pollSerialCommands();
+
+  // 5. Rate-limited, partial OLED redraw on value or connection/status changes.
+  updateOled(nowMs);
 }
