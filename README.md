@@ -2,6 +2,8 @@
 
 Prototype USB HID button box for iRacing built on a **Siyeenove Leonardo R3 (ATmega32U4)** mounted on an **ElectroCookie solderable breadboard**.
 
+![iRacing Button Box 3D Enclosure Render](docs/assets/enclosure-render.png)
+
 ## Hardware Overview
 
 - **Controller:** Arduino Leonardo R3 compatible (ATmega32U4, native USB HID)
@@ -34,6 +36,8 @@ iracing-button-box/
 ├── AGENTS.md                                       # Local/review workflow & engineering rules
 ├── README.md
 ├── docs/
+│   ├── assets/
+│   │   └── enclosure-render.png                    # 3D CAD enclosure render
 │   └── pinout.md                                   # Complete hardware pinout, latches & HID map
 └── firmware/
     └── iracing_button_box_proto/
